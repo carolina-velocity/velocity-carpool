@@ -394,7 +394,8 @@ async function renderAdmin() {
   <p class="meta" style="margin-top:8px">If a park won’t find itself: in Google Maps, right-click the fields and click the numbers at the top of the menu to copy them, then paste here.</p>
   <div class="actions"><button class="btn" id="geo">Find parks on the map</button><span class="meta" id="geom"></span></div></section>
   <section class="card"><h2>Import the practice schedule</h2><p class="sub">On the Spring Practice Board press <b>Copy season for Sheets</b> (or select rows in a sheet with columns Date, Day, Time, Field, Team, Coach, optional Type) and paste here. Existing sessions are kept; new ones are added.</p>
-  <textarea id="imp" style="min-height:140px" placeholder="Date	Day	Time	Field	Team	Coach"></textarea>
+  <textarea id="imp" style="min-height:140px" placeholder="Date	Day	Time	Field	Team	Coach	Type
+12/02/2026	Wed	5:30-6:45	Pleasant Park 4	U12 Girls Pre GA Aspire	Kupono	Practice"></textarea>
   <label class="check" style="color:var(--ink)"><input type="checkbox" id="repl"> Replace each pasted team’s future sessions (use after a schedule change)</label>
   <div class="actions"><button class="btn pri" id="impb">Import</button><span class="meta" id="impm"></span></div></section>`;
   app.onclick = async e => {
@@ -415,7 +416,9 @@ async function renderAdmin() {
     const byName = Object.fromEntries((ts || []).map(t => [t.name.toLowerCase().replace(/[^a-z0-9]/g, ''), t.id]));
     const rows = [], bad = new Set();
     for (const line of $('#imp').value.split(/\r?\n/)) {
-      const c = line.split(line.includes('\t') ? '\t' : ',').map(x => x.trim()); if (c.length < 5 || !/^\d{4}-\d{2}-\d{2}$/.test(c[0])) continue;
+      const c = line.split(line.includes('\t') ? '\t' : ',').map(x => x.trim()); if (c.length < 5) continue;
+      const us = c[0].match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/); if (us) c[0] = `${us[3].length === 2 ? '20' + us[3] : us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+      if (!/^\d{4}-\d{2}-\d{2}$/.test(c[0])) continue;
       const id = byName[c[4].toLowerCase().replace(/[^a-z0-9]/g, '')]; if (!id) { bad.add(c[4]); continue; }
       rows.push({ team_id: id, starts_on: c[0], time_label: c[2].replace('-', '–'), field: c[3], site: null, kind: /game/i.test(c[6] || '') ? 'Game' : 'Practice' });
     }
