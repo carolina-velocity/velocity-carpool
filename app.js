@@ -16,6 +16,10 @@ async function loadParks() { if (Object.keys(PARKS).length) return; const { data
 const placeOfP = f => PARKS[parkOf(f)]?.address || placeOf(f);
 // Free OpenStreetMap lookup, used only to estimate distances. Rounded to about 1 km before it is saved.
 async function geocode(q) {
+  const r1 = await geocode1(q); if (r1 || !/^\s*\d+\s/.test(q)) return r1;
+  await new Promise(r => setTimeout(r, 1100)); return geocode1(q.replace(/^\s*\d+[a-z]?\s+/i, ''));
+}
+async function geocode1(q) {
   try { const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': 'en' } });
     const j = await r.json(); if (!j[0]) return null; return { lat: +(+j[0].lat).toFixed(2), lng: +(+j[0].lon).toFixed(2), latx: +j[0].lat, lngx: +j[0].lon }; } catch { return null; }
 }
@@ -385,13 +389,20 @@ async function renderAdmin() {
   ${(ts || []).map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.coach || '')}</td><td><code>${esc(t.join_code)}</code></td><td class="n">${esc(t.families)}</td><td class="n">${esc(t.carpools)}</td><td><button class="btn sm" data-code="${esc(t.id)}">New code</button></td></tr>`).join('')}
   </tbody></table></div><div class="actions"><button class="btn" id="copyCodes">Copy all codes</button></div></section>
   <section class="card"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
-  <div class="list">${(parks || []).map(p => `<div class="item"><div><h3>${esc(p.name)}</h3><div class="meta">${esc(p.address)} · ${p.lat ? 'on the map' : '<b>not on the map yet</b>'}</div></div></div>`).join('')}</div>
+  <div class="list">${(parks || []).map(p => `<div class="item"><div><h3>${esc(p.name)}</h3><div class="meta">${esc(p.address)} · ${p.lat ? `on the map (${esc(p.lat)}, ${esc(p.lng)})` : '<b>not on the map yet</b>'}</div>
+    <div class="send"><input type="text" data-ll="${esc(p.key)}" placeholder="Paste location from Google Maps, e.g. 35.6653, -78.7634" aria-label="Location for ${esc(p.name)}"><button class="btn sm" data-llsave="${esc(p.key)}">Save</button></div></div></div>`).join('')}</div>
+  <p class="meta" style="margin-top:8px">If a park won’t find itself: in Google Maps, right-click the fields and click the numbers at the top of the menu to copy them, then paste here.</p>
   <div class="actions"><button class="btn" id="geo">Find parks on the map</button><span class="meta" id="geom"></span></div></section>
   <section class="card"><h2>Import the practice schedule</h2><p class="sub">On the Spring Practice Board press <b>Copy season for Sheets</b> (or select rows in a sheet with columns Date, Day, Time, Field, Team, Coach, optional Type) and paste here. Existing sessions are kept; new ones are added.</p>
   <textarea id="imp" style="min-height:140px" placeholder="Date	Day	Time	Field	Team	Coach"></textarea>
   <label class="check" style="color:var(--ink)"><input type="checkbox" id="repl"> Replace each pasted team’s future sessions (use after a schedule change)</label>
   <div class="actions"><button class="btn pri" id="impb">Import</button><span class="meta" id="impm"></span></div></section>`;
   app.onclick = async e => {
+    const ls = e.target.closest('[data-llsave]');
+    if (ls) { const v = (document.querySelector(`[data-ll="${ls.dataset.llsave}"]`)?.value || '').match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+      if (!v || Math.abs(+v[1]) > 90 || Math.abs(+v[2]) > 180) return toast('Paste it like 35.6653, -78.7634');
+      const { error } = await sb.from('parks').update({ lat: +(+v[1]).toFixed(5), lng: +(+v[2]).toFixed(5) }).eq('key', ls.dataset.llsave);
+      if (error) return fail(error); toast('Park location saved'); return renderAdmin(); }
     const b = e.target.closest('[data-code]'); if (!b) return;
     if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
     const { error } = await sb.rpc('admin_new_code', { team: b.dataset.code }); if (error) return fail(error); toast('New code made'); renderAdmin();
