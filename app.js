@@ -32,9 +32,25 @@ const DEF_NOTIFY = { remind_driver: true, remind_rider: true, remind_unfilled: t
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app');
+let CLUB = null, isOwner = false, adminClubs = [], clubsAll = [];
 let me = null, fam = null, teams = [], isAdmin = false, isPro = false, managed = [], chatSub = null, alertSub = null, cleanups = [];
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
+const TT = { slug: null, name: 'Teamtrek', short_name: 'Teamtrek', motto: 'Share the drive', logo_url: 'teamtrek.png', color_primary: '#0e7c86', color_dark: '#0f2740', color_accent: '#f2b632' };
+const appName = () => CLUB ? `${CLUB.short_name} Carpool` : 'Teamtrek';
+const clubName = () => CLUB?.name || 'your club';
+function applyBrand(c) {
+  const b = c || TT, r = document.documentElement.style;
+  r.setProperty('--accbg', b.color_dark); r.setProperty('--c1', b.color_primary); r.setProperty('--c2', b.color_dark); r.setProperty('--c3', b.color_accent);
+  r.setProperty('--acc', `light-dark(${b.color_primary}, color-mix(in srgb, ${b.color_primary} 45%, white))`);
+  r.setProperty('--gold', `light-dark(color-mix(in srgb, ${b.color_accent} 70%, black), ${b.color_accent})`);
+  const logo = b.logo_url || 'teamtrek.png'; $('#brandLogo').src = logo; $('#brandLogo').alt = b.name + ' logo';
+  $('#brandName').textContent = c ? `${c.short_name} Carpool` : 'Teamtrek'; $('#brandMotto').textContent = c ? (c.motto || 'Powered by Teamtrek') : 'Share the drive';
+  document.title = c ? `${c.short_name} Carpool · Teamtrek` : 'Teamtrek · Share the drive';
+  document.querySelector('meta[name=theme-color]').content = b.color_dark;
+  document.querySelector('meta[name=apple-mobile-web-app-title]').content = c ? `${c.short_name} Carpool` : 'Teamtrek';
+  document.querySelector('link[rel=apple-touch-icon]').href = c?.logo_url || 'tt-192.png';
+}
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3500); }
 const fail = (e, fallback = 'Something went wrong. Try again.') => toast((e && e.message) || fallback);
 const dayName = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short' });
@@ -49,7 +65,8 @@ const proTag = '<span class="tag pro">PRO</span>';
 
 // ---------------- boot & routing ----------------
 async function boot() {
-  if (!window.__sbMock && (!CFG.supabaseUrl || !CFG.supabaseAnonKey || /PASTE/.test(CFG.supabaseAnonKey))) { app.innerHTML = '<div class="card"><h2>Almost ready</h2><p class="sub">This copy of Velocity Carpool isn’t connected to its database yet. Add the Supabase URL and anon key to <code>config.js</code>.</p></div>'; return; }
+  if (!window.__sbMock && (!CFG.supabaseUrl || !CFG.supabaseAnonKey || /PASTE/.test(CFG.supabaseAnonKey))) { app.innerHTML = '<div class="card"><h2>Almost ready</h2><p class="sub">This copy of Teamtrek isn’t connected to its database yet. Add the Supabase URL and anon key to <code>config.js</code>.</p></div>'; return; }
+  const qp = new URLSearchParams(location.search).get('club'); if (qp) store.set('tt-club', qp.toLowerCase());
   const { data } = await sb.auth.getSession();
   me = data.session?.user || null;
   sb.auth.onAuthStateChange((_e, session) => { const was = me?.id; me = session?.user || null; if (was !== me?.id) route(); });
@@ -58,10 +75,14 @@ async function boot() {
 }
 
 async function loadMe() {
-  const [{ data: f }, { data: a }, { data: st }] = await Promise.all([sb.from('families').select('*').eq('id', me.id).maybeSingle(), sb.rpc('admin_teams'), sb.from('app_settings').select('*').eq('key', 'pro').maybeSingle()]);
-  fam = f || null; isAdmin = !!(a && a.length); isPro = !!st?.value?.enabled;
+  const [{ data: f }, { data: ac }, { data: own }, { data: cl }] = await Promise.all([sb.from('families').select('*').eq('id', me.id).maybeSingle(), sb.rpc('my_admin_clubs'), sb.rpc('is_owner'), sb.from('clubs').select('*')]);
+  fam = f || null; isOwner = own === true; clubsAll = cl || [];
+  adminClubs = (ac || []).map(x => typeof x === 'string' ? x : Object.values(x)[0]); isAdmin = adminClubs.length > 0;
   if (fam) { const [{ data: t }, { data: m }] = await Promise.all([sb.from('my_teams').select('*'), sb.from('team_managers').select('team_id').eq('family_id', me.id)]); teams = t || []; managed = (m || []).map(x => x.team_id); }
-  $('#adminLink').hidden = !isAdmin;
+  const want = store.get('tt-club');
+  CLUB = clubsAll.find(c => c.id === teams[0]?.club_id) || clubsAll.find(c => adminClubs.includes(c.id) && (!want || c.slug === want)) || clubsAll.find(c => adminClubs.includes(c.id)) || clubsAll.find(c => c.slug === want && !isOwner) || null;
+  isPro = !!CLUB?.pro; applyBrand(CLUB);
+  $('#adminLink').hidden = !(isAdmin || isOwner); $('#adminLink').textContent = isAdmin ? 'Admin' : 'Teamtrek';
   if (fam && !alertSub) alertSub = sb.channel('alerts-' + me.id).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `family_id=eq.${me.id}` }, p => {
     const n = p.new; if (n.kind === 'chat' && location.hash === '#carpools/' + n.ref) { markRead({ kind: 'chat', ref: n.ref }); return; }
     toast(n.title); refreshBadge(); if (location.hash === '#alerts') renderAlerts(); }).subscribe();
@@ -76,7 +97,10 @@ async function route() {
   app.onclick = null; app.onchange = null; app.onsubmit = null;
   if (view === 'help') { $('#tabs').hidden = !fam || !teams.length; renderHelp(); return window.scrollTo(0, 0); }
   if (view === 'schedule' && isAdmin && (!fam || !teams.length)) { $('#tabs').hidden = true; app.innerHTML = '<p class="loading">Loading…</p>'; return renderSchedule(arg).catch(e => fail(e)); }
+  if (view === 'owner' && isOwner) { $('#tabs').hidden = !fam || !teams.length; app.innerHTML = '<p class="loading">Loading…</p>'; return renderOwner().catch(e => { app.innerHTML = `<div class="card"><p class="err">${esc(e.message)}</p></div>`; }); }
+  if (!fam && !isAdmin && isOwner && view !== 'help') { location.hash = 'owner'; return; }
   if (view === 'admin' && isAdmin) { $('#tabs').hidden = !fam || !teams.length; app.innerHTML = '<p class="loading">Loading…</p>'; return renderAdmin().catch(e => fail(e)); }
+  if (!fam && isAdmin && !location.hash) { location.hash = 'admin'; return; }
   if (!fam) { $('#tabs').hidden = true; return renderSetup(); }
   if (!teams.length && view !== 'admin') { $('#tabs').hidden = true; return renderJoin(true); }
   $('#tabs').hidden = false;
@@ -99,7 +123,7 @@ async function route() {
   } catch (e) { app.innerHTML = `<div class="card"><p class="err">${esc(e.message || 'Could not load this page.')}</p><a class="btn" href="#home">Back to Home</a></div>`; }
   window.scrollTo(0, 0);
 }
-$('#adminLink').onclick = () => { location.hash = 'admin'; };
+$('#adminLink').onclick = () => { location.hash = isAdmin ? 'admin' : 'owner'; };
 
 async function refreshDot() {
   const { data } = await sb.from('connections').select('id').eq('to_family', me.id).eq('status', 'pending');
@@ -115,12 +139,15 @@ async function markRead(by) {
   if (by?.kind) q = q.eq('kind', by.kind); if (by?.ref) q = q.eq('ref', by.ref); if (by?.id) q = q.eq('id', by.id);
   await q; refreshBadge();
 }
-const proLocked = (what, why) => { app.innerHTML = `<section class="card">${proTag}<h2 style="margin-top:6px">${esc(what)}</h2><p class="sub">${esc(why || '')} This is part of Velocity Carpool Pro. Ask your club to turn Pro on for your families.</p><a class="btn" href="#home">Back to Home</a></section>`; };
+const proLocked = (what, why) => { app.innerHTML = `<section class="card">${proTag}<h2 style="margin-top:6px">${esc(what)}</h2><p class="sub">${esc(why || '')} This is part of Teamtrek Pro. Ask your club to turn Pro on for your families.</p><a class="btn" href="#home">Back to Home</a></section>`; };
 
 // ---------------- sign in ----------------
-function renderLogin() {
+async function renderLogin() {
+  const want = store.get('tt-club');
+  if (want && CLUB?.slug !== want) { const { data } = await sb.rpc('club_public', { club_slug: want }); CLUB = data?.[0] || null; }
+  applyBrand(CLUB);
   app.innerHTML = `
-  <section class="hero crest"><img src="crest.png" alt="Carolina Velocity FC crest"><div><h1>Velocity Carpool</h1><div class="motto">The Velocity Way</div><p>Share the drive to practices and games with Carolina Velocity families on your team.</p></div></section>
+  <section class="hero crest"><img src="${esc(CLUB?.logo_url || 'teamtrek.png')}" alt="${esc((CLUB?.name || 'Teamtrek') + ' logo')}"><div><h1>${esc(appName())}</h1><div class="motto">${esc(CLUB?.motto || (CLUB ? 'Powered by Teamtrek' : 'Share the drive'))}</div><p>${CLUB ? `Share the drive to practices and games with ${esc(CLUB.name)} families on your team.` : 'Families on the same team sharing rides to practices and games.'}</p></div></section>
   <section class="card"><h2>Sign in</h2><p class="sub">Enter your email and we’ll send you a sign-in link. No password needed.</p>
   <form id="f"><label for="em">Email</label><input type="email" id="em" autocomplete="email" required placeholder="you@example.com">
   <div class="actions"><button class="btn pri wide" id="go">Email me a sign-in link</button></div><p class="err" id="err" hidden></p></form></section>
@@ -132,7 +159,7 @@ function renderLogin() {
   <a class="btn" href="#help">Questions? Read the help</a></section>`;
   $('#f').onsubmit = async e => {
     e.preventDefault(); const b = $('#go'); b.disabled = true;
-    const { error } = await sb.auth.signInWithOtp({ email: $('#em').value.trim(), options: { emailRedirectTo: location.origin + location.pathname } });
+    const { error } = await sb.auth.signInWithOtp({ email: $('#em').value.trim(), options: { emailRedirectTo: location.origin + location.pathname + (CLUB?.slug ? '?club=' + encodeURIComponent(CLUB.slug) : '') } });
     b.disabled = false;
     if (error) { $('#err').hidden = false; $('#err').textContent = error.message; return; }
     app.innerHTML = `<section class="card"><h2>Check your email</h2><p class="sub">We sent a sign-in link to <b>${esc($('#em')?.value || 'your email')}</b>. Open it on this phone or computer. It can take a minute; check your spam folder if it doesn’t arrive.</p><button class="btn" onclick="location.reload()">Use a different email</button></section>`;
@@ -158,7 +185,7 @@ function familyForm(f = {}) {
   <label id="nl">Nights you’d like to carpool</label><div class="chips" role="group" aria-labelledby="nl" id="nights">${NIGHTS.map(n => `<button type="button" class="chip" data-n="${n}" aria-pressed="${nights.has(n)}">${n}</button>`).join('')}</div>
   <label for="ph">Mobile number <small style="font-weight:400">(optional, only shared with families you ride with)</small></label><input type="tel" id="ph" autocomplete="tel" maxlength="20" value="${esc(f.phone)}">
   <label for="nt">Note for other families <small style="font-weight:400">(optional)</small></label><textarea id="nt" maxlength="160" placeholder="e.g. We leave Holly Springs at 4:45; can drive Thursdays">${esc(f.note)}</textarea>
-  <label class="check"><input type="checkbox" id="ag" ${f.agreed_at ? 'checked' : ''} required> I understand rides are arranged between families. Carolina Velocity provides this app only and does not arrange, screen or insure drivers.</label>
+  <label class="check"><input type="checkbox" id="ag" ${f.agreed_at ? 'checked' : ''} required> I understand rides are arranged between families. ${esc(clubName())} and Teamtrek provide this app only and do not arrange, screen or insure drivers.</label>
   <div class="actions"><button class="btn pri" id="sv">${f.id ? 'Save changes' : 'Continue'}</button></div><p class="err" id="err" hidden></p></form>`;
 }
 function wireFamilyForm(done) {
@@ -190,13 +217,13 @@ function wireFamilyForm(done) {
   };
 }
 function renderSetup() {
-  app.innerHTML = `<section class="hero"><h1>Welcome to Velocity Carpool!</h1><p>Step 1 of 2: tell us about your family. Step 2: join your player’s team.</p></section><section class="card">${familyForm({})}</section>`;
+  app.innerHTML = `<section class="hero"><h1>Welcome to ${esc(appName())}!</h1><p>Step 1 of 2: tell us about your family. Step 2: join your player’s team.</p></section><section class="card">${familyForm({})}</section>`;
   wireFamilyForm(() => { location.hash = 'join'; route(); });
 }
 
 // ---------------- join a team ----------------
 function renderJoin(first) {
-  app.innerHTML = `<section class="${first ? 'hero' : 'card'}"><h1>${first ? 'Step 2: join your team' : 'Join another team'}</h1><p class="${first ? '' : 'sub'}">Enter your team’s 6-character carpool code from your coach or the club email. It keeps the app to Velocity families only. Players on more than one team? Join each team.</p></section>
+  app.innerHTML = `<section class="${first ? 'hero' : 'card'}"><h1>${first ? 'Step 2: join your team' : 'Join another team'}</h1><p class="${first ? '' : 'sub'}">Enter your team’s 6-character carpool code from your coach or the club email. It keeps the app to ${esc(clubName())} families only. Players on more than one team? Join each team.</p></section>
   <section class="card"><form id="jf"><label for="cd">Team code</label><input type="text" id="cd" required maxlength="10" autocapitalize="characters" placeholder="e.g. 7F3A9C" style="text-transform:uppercase;letter-spacing:.12em">
   <label for="pl">Player’s first name <small style="font-weight:400">(optional, only shown to families you ride with)</small></label><input type="text" id="pl" maxlength="30">
   <div class="actions"><button class="btn pri" id="jb">Join team</button>${first ? '' : '<a class="btn" href="#profile">Cancel</a>'}</div><p class="err" id="err" hidden></p></form></section>`;
@@ -223,7 +250,7 @@ async function renderHome() {
     sb.from('sessions').select('id,team_id,starts_on,field').in('team_id', [...new Set((cps || []).map(c => c.team_id))]).gte('starts_on', from).lte('starts_on', to)]) : [{ data: [] }, { data: [] }];
   const people = {}; for (const c of cps || []) { const { data } = await sb.rpc('carpool_people', { cp: c.id }); for (const p of data || []) people[p.family_id] = p.family_name; }
   const dirBy = {}; for (const f of dir || []) dirBy[f.family_id] = f;
-  const nm = id => people[id] || dirBy[id]?.family_name || 'A Velocity family';
+  const nm = id => people[id] || dirBy[id]?.family_name || 'A team family';
   const sessBy = Object.fromEntries((sess || []).map(s => [s.id, s]));
   const cover = s => {
     for (const c of (cps || []).filter(c => c.team_id === s.team_id)) { const r = (rides || []).find(x => x.carpool_id === c.id && x.session_id === s.id); return { c, r }; }
@@ -270,7 +297,7 @@ async function renderHome() {
   const whenLine = s => `${relDay(s.starts_on)} · ${esc(s.time_label)} · ${esc(s.field)} · ${esc(teamName(s.team_id))}`;
   const away = id => { const f = dirBy[id] || {}; return `${f.town ? ' · ' + esc(f.town) : ''}${f.miles_apart != null ? ' · about ' + esc(f.miles_apart) + ' mi from you' : ''}`; };
   const reqCard = (q, act) => { const s = sessBy[q.session_id], f = dirBy[q.family_id] || {};
-    return `<div class="item" data-slot><div><h3>${esc(f.family_name || 'A Velocity family')}</h3><div class="meta">${whenLine(s)}</div>
+    return `<div class="item" data-slot><div><h3>${esc(f.family_name || 'A team family')}</h3><div class="meta">${whenLine(s)}</div>
      <div class="meta">${q.riders} player${q.riders > 1 ? 's' : ''}${away(q.family_id)}${f.i_drive_extra_min != null ? ' · adds about ' + esc(f.i_drive_extra_min) + ' min to your drive' : ''}</div>
      ${q.note ? `<div class="meta">“${esc(q.note)}”</div>` : ''}<div class="rcbox"></div></div><div class="actions" style="margin:0">${act}</div></div>`; };
   const kidsAt = s => trips.find(t => inTrip(t, s.id))?.list.length || 1;
@@ -341,7 +368,7 @@ async function renderFind() {
   const names = Object.fromEntries((dir || []).map(f => [f.family_id, f]));
   const tags = f => `${f.can_drive ? `<span class="tag offer">${f.needs_ride ? 'Takes turns' : 'Can drive'}${f.seats ? ' · ' + f.seats + ' seat' + (f.seats > 1 ? 's' : '') : ''}</span>` : ''}${f.needs_ride ? '<span class="tag need">Needs rides</span>' : ''}`;
   app.innerHTML = `
-  ${incoming.length ? `<section class="card"><h2>Carpool requests</h2><div class="list">${incoming.map(c => { const f = names[c.from_family] || {}; return `<div class="item"><div><h3>${esc(f.family_name || 'A Velocity family')}</h3><div class="meta">${esc(teamName(c.team_id))} · ${esc(f.town || '')}</div>${c.message ? `<div class="meta">“${esc(c.message)}”</div>` : ''}${f.family_id ? dist(f) : ''}<div>${tags(f)}</div></div><div class="actions" style="margin:0"><button class="btn sm pri" data-yes="${c.id}">Accept</button><button class="btn sm" data-no="${c.id}">Decline</button></div></div>`; }).join('')}</div></section>` : ''}
+  ${incoming.length ? `<section class="card"><h2>Carpool requests</h2><div class="list">${incoming.map(c => { const f = names[c.from_family] || {}; return `<div class="item"><div><h3>${esc(f.family_name || 'A team family')}</h3><div class="meta">${esc(teamName(c.team_id))} · ${esc(f.town || '')}</div>${c.message ? `<div class="meta">“${esc(c.message)}”</div>` : ''}${f.family_id ? dist(f) : ''}<div>${tags(f)}</div></div><div class="actions" style="margin:0"><button class="btn sm pri" data-yes="${c.id}">Accept</button><button class="btn sm" data-no="${c.id}">Decline</button></div></div>`; }).join('')}</div></section>` : ''}
   <section class="card"><h2>Find families near you</h2><p class="sub">Families on your way to practice come first, then the closest. Nobody sees your address here. Tap <b>Ask to carpool</b>; once they say yes you’ll both see each other’s contact details.</p>
   ${teams.length > 1 ? `<label for="tm">Team</label><select id="tm">${teams.map(t => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : `<p><b>${esc(teams[0].name)}</b></p>`}
   <div class="list" id="fl" style="margin-top:12px">${fams.length ? fams.map(f => {
@@ -414,7 +441,7 @@ async function renderCarpool(id) {
    <div id="meetw" ${mine?.pickup_pref === 'meet' ? '' : 'hidden'}><label for="ms">Meeting spot</label><div class="send" style="margin-top:0"><input type="text" id="ms" maxlength="120" placeholder="e.g. Harris Teeter parking lot, Ten Ten Rd" value="${esc(mine?.meet_spot)}"><button class="btn" id="msb">Save</button></div>
    ${addrOf(mine) && others.some(addrOf) ? `<p class="meta" style="margin-top:8px">Find a spot halfway: ${others.filter(addrOf).map(o => `<a href="${mapsDir(addrOf(mine), addrOf(o))}" target="_blank" rel="noopener">route to ${esc(o.family_name)}</a>`).join(' · ')}, then agree on a spot along the way.</p>` : ''}</div>
    ${addrOf(mine) ? '' : '<p class="meta" style="margin-top:8px">Add your home address on the Family tab to share it with your carpool.</p>'}
-   <h3 style="margin-top:16px">Plus ones</h3><p class="sub" style="margin-bottom:8px">Bring a sibling from another Velocity team along when their practice is at the same park on the same day.</p>
+   <h3 style="margin-top:16px">Plus ones</h3><p class="sub" style="margin-bottom:8px">Bring a sibling from another team in the club along when their practice is at the same park on the same day.</p>
    ${(kids || []).filter(k => k.plus_one).map(k => `<div class="meta">+ ${esc(k.player_first_name || 'Sibling')} · ${esc(k.team_name)}${k.family_id === me.id ? ` <button class="btn sm" data-unplus="${esc(k.team_id)}">Remove</button>` : ''}</div>`).join('') || '<p class="meta">No plus ones yet.</p>'}
    ${plusTeams.length ? `<div class="send"><select id="pl1" aria-label="Sibling to add">${plusTeams.map(t => `<option value="${esc(t.id)}">${esc(kidName(t))}${t.player_first_name ? ' · ' + esc(t.name) : ''}</option>`).join('')}</select><button class="btn" id="pl1b">Add plus one</button></div>` : ''}
    ${addable.length ? `<label for="ad">Add a family you’ve connected with</label><div class="send"><select id="ad">${addable.map(f => `<option value="${f.family_id}">${esc(f.family_name)} · ${esc(f.town)}</option>`).join('')}</select><button class="btn" id="adb">Add</button></div>` : '<p class="meta" style="margin-top:10px">To add a family, connect with them on the Find tab first.</p>'}
@@ -573,7 +600,7 @@ function renderProfile() {
    ${ck('app_requests', 'Teammates asking for a ride or offering seats')}
    ${ck('app_updates', 'Updates on my rides and carpools (a driver said yes, a ride changed, a carpool request)')}
    ${ck('app_chat', 'New carpool chat messages')}
-   <div class="actions"><button class="btn pri" id="nsave">Save notifications</button></div>` : '<p class="sub">Choose which reminders and alerts you get. Part of Velocity Carpool Pro; ask your club to turn it on.</p>'}</section>
+   <div class="actions"><button class="btn pri" id="nsave">Save notifications</button></div>` : '<p class="sub">Choose which reminders and alerts you get. Part of Teamtrek Pro; ask your club to turn it on.</p>'}</section>
   <section class="card" id="tm-card"><h2>Your teams</h2><div class="list">${teams.map(t => `<div class="item"><div><h3>${esc(t.name)}</h3><div class="meta">Coach ${esc(t.coach || '')}${t.player_first_name ? ' · ' + esc(t.player_first_name) : ''}${managed.includes(t.id) ? ' · <b>you’re the team manager</b>' : ''}</div></div><div class="actions" style="margin:0">${managed.includes(t.id) ? `<a class="btn sm pri" href="#schedule/${esc(t.id)}">Manage games</a>` : ''}<button class="btn sm" data-leave="${esc(t.id)}">Leave</button></div></div>`).join('')}</div>
   <div class="actions"><a class="btn" href="#join">Join another team</a></div></section>
   <section class="card"><div class="row-between"><div><h3>Ride history ${isPro ? proTag : ''}</h3><p class="sub" style="margin:2px 0 0">Drives you gave, rides you got, miles driven.</p></div><a class="btn sm" href="#history">Open</a></div></section>
@@ -600,7 +627,7 @@ function renderProfile() {
 function renderHelp() {
   const qa = [
     ['Getting started', [
-      ['What is Velocity Carpool?', 'Carolina Velocity’s own app for sharing rides to practices and games. It’s free for families and only families on your team can see you.'],
+      ['What is this app?', `${esc(appName())} is ${esc(clubName())}’s carpool app, powered by Teamtrek, for sharing rides to practices and games. It’s free for families and only families on your team can see you.`],
       ['How do I join my team?', 'Use the 6-character team code from your coach or the club email. Players on more than one team? Join each team from <b>Family → Join another team</b>. Practices for every player show together on Home.'],
       ['Can I put the app on my phone’s home screen?', 'Yes. iPhone: open the app in Safari, tap the Share button, then <b>Add to Home Screen</b>. Android: tap the ⋮ menu in Chrome, then <b>Add to Home screen</b>.']]],
     ['Getting a ride', [
@@ -627,9 +654,9 @@ function renderHelp() {
       ['Where is my ride history?', '<b>Family → Ride history</b> shows the drives you gave, the rides your players got and miles driven.']]],
     ['Privacy and safety', [
       ['Who can see my address and phone?', 'Only families you ride with: your carpool, or the one family on a single ride. Everyone else on your team sees your family name, town and about how far away you live.'],
-      ['Does the club check drivers?', 'No. Rides are arranged between families, and Carolina Velocity provides the app only. Ride with families you know and are comfortable with, and follow car seat and booster rules.'],
+      ['Does the club check drivers?', 'No. Rides are arranged between families, and ${esc(clubName())} and Teamtrek provide the app only. Ride with families you know and are comfortable with, and follow car seat and booster rules.'],
       ['How do I leave?', '<b>Family → Remove my family from the app</b> deletes your family, requests and messages.']]]];
-  app.innerHTML = `<p><a href="#home" class="meta">← Back</a></p><section class="card"><h1>Help</h1><p class="sub">Quick answers about Velocity Carpool. Tap a question to open it.</p></section>
+  app.innerHTML = `<p><a href="#home" class="meta">← Back</a></p><section class="card"><h1>Help</h1><p class="sub">Quick answers about ${esc(appName())}. Tap a question to open it.</p></section>
   ${qa.map(([h, list]) => `<section class="card"><h2>${esc(h)}</h2>${list.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${a}</p></details>`).join('')}</section>`).join('')}`;
 }
 
@@ -748,21 +775,101 @@ async function renderSchedule(teamId) {
   };
 }
 
+// ---------------- Teamtrek owner dashboard: every club, numbers only ----------------
+const familyLink = slug => location.origin + location.pathname + '?club=' + encodeURIComponent(slug);
+const slugify = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
+function clubForm(c = {}) {
+  const isNew = !c.id;
+  return `<form class="gform clubform" data-cid="${c.id || ''}">
+   <div class="row2"><label>Club name<input type="text" name="name" required maxlength="60" placeholder="e.g. Apex United SC" value="${esc(c.name)}"></label>
+   <label>Short name <small style="font-weight:400">(shows as “… Carpool”)</small><input type="text" name="short_name" required maxlength="24" placeholder="e.g. Apex United" value="${esc(c.short_name)}"></label></div>
+   ${isNew ? `<label>Web name <small style="font-weight:400">(goes in the family link, letters and dashes)</small><input type="text" name="slug" required maxlength="30" pattern="[a-z0-9-]{2,30}" placeholder="apex-united" value=""></label>` : ''}
+   <div class="row2"><label>Motto <small style="font-weight:400">(optional)</small><input type="text" name="motto" maxlength="40" placeholder="e.g. Together we rise" value="${esc(c.motto)}"></label>
+   <label>Logo link <small style="font-weight:400">(optional, an image web address)</small><input type="url" name="logo_url" maxlength="400" placeholder="https://…/logo.png" value="${esc(c.logo_url && /^https?:/.test(c.logo_url) ? c.logo_url : (c.logo_url || ''))}"></label></div>
+   <div class="colors"><label>Main color<input type="color" name="color_primary" value="${esc(c.color_primary || '#1f4e79')}"></label><label>Dark color<input type="color" name="color_dark" value="${esc(c.color_dark || '#0f2740')}"></label><label>Accent<input type="color" name="color_accent" value="${esc(c.color_accent || '#f2b632')}"></label></div>
+   <div class="preview" aria-hidden="true"><img alt="" src="${esc(c.logo_url || 'teamtrek.png')}"><span><b>${esc(c.short_name || 'Club')} Carpool</b><small>${esc(c.motto || 'Powered by Teamtrek')}</small></span></div>
+   ${isNew ? `<label>Club admin’s email <small style="font-weight:400">(they sign in with this and run their club)</small><input type="email" name="contact_email" required placeholder="director@club.org"></label>
+   <label class="check" style="color:var(--ink)"><input type="checkbox" name="pro"> Start them on Pro</label>` : `<label>Main contact email<input type="email" name="contact_email" value="${esc(c.contact_email)}"></label>`}
+   <div class="actions"><button class="btn pri">${isNew ? 'Create club' : 'Save changes'}</button><button type="button" class="btn" data-closeform>Cancel</button></div></form>`;
+}
+function wirePreview(f) {
+  const pv = f.querySelector('.preview'), upd = () => { const v = n => f.querySelector(`[name=${n}]`)?.value || '';
+    pv.style.background = v('color_dark'); pv.style.borderColor = v('color_accent'); pv.querySelector('b').textContent = (v('short_name') || 'Club') + ' Carpool';
+    pv.querySelector('small').textContent = v('motto') || 'Powered by Teamtrek'; pv.querySelector('small').style.color = v('color_accent');
+    const l = v('logo_url'); pv.querySelector('img').src = /^https?:\/\//.test(l) || l === 'crest.png' ? l : 'teamtrek.png';
+    const sl = f.querySelector('[name=slug]'); if (sl && !sl.dataset.touched) sl.value = slugify(v('short_name')); };
+  f.addEventListener('input', e => { if (e.target.name === 'slug') e.target.dataset.touched = '1'; upd(); }); upd();
+}
+async function renderOwner() {
+  if (!isOwner) { app.innerHTML = '<div class="card"><p class="err">Only Teamtrek owners can open this.</p></div>'; return; }
+  const { data, error } = await sb.rpc('owner_clubs'); if (error) throw error;
+  const clubs = data || [], act = clubs.filter(c => c.status === 'active'), sum = k => clubs.reduce((n, c) => n + Number(c[k] || 0), 0);
+  app.innerHTML = `<section class="hero tt"><div class="row-between"><div><h1>Teamtrek dashboard</h1><p>Every club on Teamtrek. You see numbers and settings, never families’ names, addresses or kids.</p></div><img src="teamtrek.png" alt="" class="tt-mark"></div></section>
+  ${isAdmin ? '<p><a class="meta" href="#admin">← Your club admin</a></p>' : ''}
+  <div class="stats four"><div><b>${act.length}</b><span>active club${act.length === 1 ? '' : 's'}</span></div><div><b>${sum('families')}</b><span>families</span></div><div><b>${sum('teams')}</b><span>teams</span></div><div><b>${sum('rides_30d')}</b><span>rides, last 30 days</span></div></div>
+  <section class="card"><div class="row-between"><h2>Clubs</h2><button class="btn pri" id="newClub">+ Add a club</button></div><div id="clubNew"></div>
+  <div class="list" style="margin-top:12px">${clubs.map(c => `<div class="item club" data-club="${c.id}"><div>
+    <div class="row-icon2"><img src="${esc(c.logo_url || 'teamtrek.png')}" alt="" class="club-logo" style="border-color:${esc(c.color_accent)}"><div><h3>${esc(c.name)}</h3>
+    <div>${c.status === 'active' ? '<span class="tag offer">Active</span>' : '<span class="tag cancel">Paused</span>'}${c.pro ? ' <span class="tag pro">PRO</span>' : ' <span class="tag">Free</span>'}</div></div></div>
+    <div class="meta" style="margin-top:6px">${esc(c.families)} families · ${esc(c.teams)} teams · ${esc(c.carpools)} carpools · ${esc(c.rides_30d)} rides in 30 days · ${esc(c.alerts_7d)} alerts this week</div>
+    <div class="meta">Admins: ${c.admins?.length ? c.admins.map(esc).join(', ') : '<b>none yet</b>'} · ${c.last_active ? 'last active ' + ago(c.last_active) : 'no activity yet'} · since ${new Date(c.created_at).toLocaleDateString('en-US', { month: 'short', year: 'numeric' })}</div>
+    <div class="manage" hidden></div></div><button class="btn sm" data-manage="${c.id}">Manage</button></div>`).join('') || '<p class="empty">No clubs yet.</p>'}</div></section>
+  <section class="card"><h3>How a new club gets started</h3><div class="how">
+   <div><b>1</b><span>Tap <b>Add a club</b>, set their name, colors and logo, and enter the club director’s email.</span></div>
+   <div><b>2</b><span>Send the director the family link. They sign in with that email and land in <b>Admin</b>, where they add teams and import practices and games.</span></div>
+   <div><b>3</b><span>The director shares each team’s join code with families. Families see the club’s own colors and logo.</span></div></div></section>`;
+  const manage = c => `<div class="manage-in">
+    <label>Family link</label><div class="send" style="margin-top:0"><input type="text" readonly value="${esc(familyLink(c.slug))}" aria-label="Family link"><button class="btn sm" data-copy="${esc(familyLink(c.slug))}">Copy</button></div>
+    <label>Club admins</label><div class="list">${(c.admins || []).map(e => `<div class="item"><div>${esc(e)}</div><button class="btn sm" data-unadmin="${esc(e)}">Remove</button></div>`).join('') || '<p class="meta">No admins yet.</p>'}</div>
+    <div class="send"><input type="email" data-newadmin placeholder="Add an admin by email" aria-label="New admin email"><button class="btn sm" data-addadmin="1">Add admin</button></div>
+    <div class="actions"><button class="btn sm ${c.pro ? '' : 'pri'}" data-pro="${c.pro ? 0 : 1}">${c.pro ? 'Turn Pro off' : 'Turn Pro on'}</button><button class="btn sm" data-status="${c.status === 'active' ? 'paused' : 'active'}">${c.status === 'active' ? 'Pause club' : 'Turn club back on'}</button><button class="btn sm" data-editclub="1">Edit name, colors, logo</button></div>
+    <p class="meta">Pausing hides the club’s teams from its families and stops new sign-ups. Nothing is deleted.</p><div data-editbox></div></div>`;
+  const save = async (id, v, msg) => { const { error } = await sb.rpc('owner_save_club', { club: id, v }); if (error) return fail(error, /unique|duplicate/i.test(error.message) ? 'That web name is taken. Try another.' : undefined); toast(msg); renderOwner(); };
+  app.onsubmit = e => { const f = e.target.closest('.clubform'); if (!f) return; e.preventDefault(); const fd = new FormData(f), v = {};
+    for (const k of ['name', 'short_name', 'slug', 'motto', 'logo_url', 'color_primary', 'color_dark', 'color_accent', 'contact_email']) if (fd.has(k)) v[k] = String(fd.get(k)).trim();
+    if (!f.dataset.cid) v.pro = !!fd.get('pro');
+    save(f.dataset.cid || null, v, f.dataset.cid ? 'Club saved' : `${v.name} is set up. Send ${v.contact_email} the family link.`); };
+  app.onclick = async e => {
+    if (e.target.closest('#newClub')) { $('#clubNew').innerHTML = clubForm({}); wirePreview($('#clubNew form')); $('#clubNew [name=name]').focus(); return; }
+    if (e.target.closest('[data-closeform]')) { e.target.closest('form').remove(); return; }
+    const m = e.target.closest('[data-manage]'); if (m) { const box = m.closest('.club').querySelector('.manage'); box.hidden = !box.hidden; if (!box.hidden) box.innerHTML = manage(clubs.find(c => c.id === m.dataset.manage)); return; }
+    const row = e.target.closest('.club'); if (!row) return; const c = clubs.find(x => x.id === row.dataset.club), b = e.target.closest('button'); if (!b) return;
+    if (b.dataset.copy) { try { await navigator.clipboard.writeText(b.dataset.copy); toast('Family link copied'); } catch { toast('Select the link and copy it'); } return; }
+    if (b.dataset.editclub) { const box = row.querySelector('[data-editbox]'); box.innerHTML = box.innerHTML ? '' : clubForm(c); if (box.innerHTML) wirePreview(box.querySelector('form')); return; }
+    if (b.dataset.addadmin) { const em = row.querySelector('[data-newadmin]').value.trim(); if (!/^[^@\s]+@[^@\s]+\.[^@\s]+$/.test(em)) return toast('Enter an email address');
+      const { error } = await sb.rpc('owner_club_admin', { club: c.id, admin_email: em, add: true }); if (error) return fail(error); toast(`${em} is now an admin of ${c.short_name}`); return renderOwner(); }
+    if (b.dataset.unadmin) { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
+      const { error } = await sb.rpc('owner_club_admin', { club: c.id, admin_email: b.dataset.unadmin, add: false }); if (error) return fail(error); toast('Admin removed'); return renderOwner(); }
+    if (b.dataset.pro) return save(c.id, { pro: b.dataset.pro === '1' }, b.dataset.pro === '1' ? `Pro is on for ${c.short_name}` : `Pro is off for ${c.short_name}`);
+    if (b.dataset.status) { if (b.dataset.status === 'paused' && b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to pause'; return; }
+      return save(c.id, { status: b.dataset.status }, b.dataset.status === 'paused' ? `${c.short_name} is paused` : `${c.short_name} is back on`); }
+  };
+}
+
 // ---------------- club admin ----------------
 async function renderAdmin() {
-  const [{ data: ts }, { data: parks }] = await Promise.all([sb.rpc('admin_teams'), sb.from('parks').select('*').order('name')]);
+  const ss = (() => { try { return sessionStorage.getItem('tt-aclub'); } catch { return null; } })();
+  const club = adminClubs.includes(ss) ? ss : CLUB && adminClubs.includes(CLUB.id) ? CLUB.id : adminClubs[0], C = clubsAll.find(c => c.id === club) || {};
+  const [{ data: tsAll }, { data: parks }] = await Promise.all([sb.rpc('admin_teams'), sb.from('parks').select('*').order('name')]);
+  const ts = (tsAll || []).filter(t => t.club_id === club);
   const total = (ts || []).reduce((n, t) => n + Number(t.families), 0);
   const byName = Object.fromEntries((ts || []).map(t => [normName(t.name), t.id]));
-  app.innerHTML = `<nav class="jump" aria-label="On this page"><a href="#" data-jump="a-teams">Teams &amp; codes</a><a href="#" data-jump="a-imp">Practices &amp; games</a><a href="#" data-jump="a-tm">Team managers</a><a href="#" data-jump="a-parks">Parks</a><a href="#" data-jump="a-pro">Pro</a></nav>
-  <section class="card" id="a-teams"><h2>Club admin</h2><p class="sub">${total} team sign-ups · share each code with that team’s coach. Make a new code if one gets shared too widely.</p>
+  app.innerHTML = `<section class="card club-head"><div class="row-icon2"><img src="${esc(C.logo_url || 'teamtrek.png')}" alt="" class="club-logo"><div><div class="kicker">Club admin</div><h1>${esc(C.name || 'Your club')}</h1></div></div>
+   ${adminClubs.length > 1 ? `<label for="aclub">Club</label><select id="aclub">${adminClubs.map(id => `<option value="${id}" ${id === club ? 'selected' : ''}>${esc(clubsAll.find(c => c.id === id)?.name || id)}</option>`).join('')}</select>` : ''}
+   <div class="actions">${isOwner ? '<a class="btn sm" href="#owner">Teamtrek dashboard</a>' : ''}${C.slug ? `<button class="btn sm" id="copyFam">Copy family link</button>` : ''}</div></section>
+  <nav class="jump" aria-label="On this page"><a href="#" data-jump="a-teams">Teams &amp; codes</a><a href="#" data-jump="a-imp">Practices &amp; games</a><a href="#" data-jump="a-tm">Team managers</a><a href="#" data-jump="a-parks">Parks</a><a href="#" data-jump="a-pro">Pro</a></nav>
+  
+  <section class="card" id="a-teams"><h2>Teams &amp; join codes</h2><p class="sub">${total} team sign-ups · share each code with that team’s coach or families. Make a new code if one gets shared too widely.</p>
   <div class="scroll"><table><thead><tr><th>Team</th><th>Coach</th><th>Code</th><th class="n">Families</th><th class="n">Carpools</th><th></th></tr></thead><tbody>
   ${(ts || []).map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.coach || '')}</td><td><code>${esc(t.join_code)}</code></td><td class="n">${esc(t.families)}</td><td class="n">${esc(t.carpools)}</td><td style="white-space:nowrap"><a class="btn sm" href="#schedule/${esc(t.id)}">Games</a> <button class="btn sm" data-code="${esc(t.id)}">New code</button></td></tr>`).join('')}
-  </tbody></table></div><div class="actions"><button class="btn" id="copyCodes">Copy all codes</button></div></section>
+  </tbody></table></div>${ts.length ? '' : '<p class="empty">No teams yet. Add your first team below.</p>'}<div class="actions"><button class="btn" id="copyCodes">Copy all codes</button></div>
+  <form id="addTeam" class="gform"><div class="row2"><label>New team name<input type="text" name="tn" required maxlength="50" placeholder="e.g. U12 Girls Blue"></label><label>Coach <small style="font-weight:400">(optional)</small><input type="text" name="tc" maxlength="40" placeholder="e.g. Sam"></label></div>
+  <div class="actions"><button class="btn pri">Add team</button></div></form></section>
   <section class="card" id="a-imp"><h2>Import practices and games</h2><p class="sub">Pick what you’re importing, then paste from a spreadsheet. Anything already in the app is kept; new rows are added. Practices from the Spring Practice Board (<b>Copy season for Sheets</b>) paste straight in.</p>${importBox('adImp')}</section>
   <section class="card" id="a-tm"><h2>Team managers</h2><p class="sub">Parents who can add, change and cancel <b>games</b> for their own team (not practices). They see <b>Manage games</b> on their Family tab.</p>
    <label for="tmTeam">Team</label><select id="tmTeam"><option value="">Choose a team…</option>${(ts || []).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select><div id="tmBox"></div></section>
-  <section class="card" id="a-pro"><h2>Velocity Carpool Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats and carpools are always included.</p>
-  <p><b>${isPro ? 'Pro is ON for all families.' : 'Pro is off.'}</b></p><div class="actions"><button class="btn ${isPro ? '' : 'pri'}" id="proT">${isPro ? 'Turn Pro off' : 'Turn Pro on'}</button></div></section>
+  <section class="card" id="a-pro"><h2>Teamtrek Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats, carpools and games are always included.</p>
+  <p><b>${C.pro ? `Pro is ON for all ${esc(C.short_name || '')} families.` : 'Your club is on the free plan.'}</b></p><p class="meta">Your plan is managed by Teamtrek.</p></section>
   <section class="card" id="a-parks"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
   <div class="list">${(parks || []).map(p => `<div class="item"><div><h3>${esc(p.name)}</h3><div class="meta">${esc(p.address)} · ${p.lat ? `on the map (${esc(p.lat)}, ${esc(p.lng)})` : '<b>not on the map yet</b>'}</div>
     <div class="send"><input type="text" data-ll="${esc(p.key)}" placeholder="Paste location from Google Maps, e.g. 35.6653, -78.7634" aria-label="Location for ${esc(p.name)}"><button class="btn sm" data-llsave="${esc(p.key)}">Save</button></div></div></div>`).join('')}</div>
@@ -797,8 +904,11 @@ async function renderAdmin() {
   $('#geo').onclick = async () => { let n = 0; for (const p of (parks || []).filter(p => !p.lat)) { $('#geom').textContent = 'Looking up ' + p.name + '…'; const g = await geocode(p.address);
       if (g) { await sb.from('parks').update({ lat: +g.latx.toFixed(5), lng: +g.lngx.toFixed(5) }).eq('key', p.key); n++; } await new Promise(r => setTimeout(r, 1100)); }
     toast(n ? `Found ${n} park${n > 1 ? 's' : ''}` : 'Nothing new found'); renderAdmin(); };
-  $('#proT').onclick = async () => { const b = $('#proT'); if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
-    const { error } = await sb.from('app_settings').upsert({ key: 'pro', value: { enabled: !isPro } }); if (error) return fail(error); await loadMe(); toast(isPro ? 'Pro is on' : 'Pro is off'); renderAdmin(); };
+  $('#aclub') && ($('#aclub').onchange = e => { try { sessionStorage.setItem('tt-aclub', e.target.value); } catch {} renderAdmin(); });
+  $('#copyFam') && ($('#copyFam').onclick = async () => { try { await navigator.clipboard.writeText(familyLink(C.slug)); toast('Family link copied'); } catch { toast(familyLink(C.slug)); } });
+  $('#addTeam').onsubmit = async e => { e.preventDefault(); const fd = new FormData(e.target);
+    const { error } = await sb.rpc('admin_add_team', { club, team_name: String(fd.get('tn')).trim(), coach_name: String(fd.get('tc')).trim() || null }); if (error) return fail(error);
+    toast('Team added with its own join code'); renderAdmin(); };
   $('#copyCodes').onclick = async () => { try { await navigator.clipboard.writeText((ts || []).map(t => `${t.name}: ${t.join_code}`).join('\n')); toast('Codes copied'); } catch { toast('Couldn’t copy – select the table instead'); } };
 }
 
