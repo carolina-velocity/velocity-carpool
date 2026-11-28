@@ -179,14 +179,17 @@ function renderJoin(first) {
 // ---------------- home: my week (siblings at the same park on the same day are one trip) ----------------
 async function renderHome() {
   const from = todayISO(), to = addDays(from, 13);
-  const [{ data: sess }, { data: cps }, { data: plus }] = await Promise.all([
+  const [{ data: sess }, { data: cps }, { data: plus }, { data: reqs }, { data: dir }] = await Promise.all([
     sb.from('sessions').select('*').in('team_id', teams.map(t => t.id)).gte('starts_on', from).lte('starts_on', to).order('starts_on').order('time_label'),
-    sb.from('carpools').select('id,name,team_id'), sb.from('carpool_riders').select('*').eq('family_id', me.id)]);
+    sb.from('carpools').select('id,name,team_id'), sb.from('carpool_riders').select('*').eq('family_id', me.id),
+    sb.from('ride_requests').select('*'), sb.rpc('family_directory')]);
+  await loadParks();
   const cpIds = (cps || []).map(c => c.id);
   const [{ data: rides }, { data: cpSess }] = cpIds.length ? await Promise.all([sb.from('rides').select('carpool_id,session_id,driver').in('carpool_id', cpIds),
     sb.from('sessions').select('id,team_id,starts_on,field').in('team_id', [...new Set((cps || []).map(c => c.team_id))]).gte('starts_on', from).lte('starts_on', to)]) : [{ data: [] }, { data: [] }];
   const people = {}; for (const c of cps || []) { const { data } = await sb.rpc('carpool_people', { cp: c.id }); for (const p of data || []) people[p.family_id] = p.family_name; }
-  // who covers a session: a carpool for its team, or a carpool where this player is a plus one and the carpool drives to the same park that day
+  const dirBy = {}; for (const f of dir || []) dirBy[f.family_id] = f;
+  const sessBy = Object.fromEntries((sess || []).map(s => [s.id, s]));
   const cover = s => {
     for (const c of (cps || []).filter(c => c.team_id === s.team_id)) { const r = (rides || []).find(x => x.carpool_id === c.id && x.session_id === s.id); return { c, r }; }
     for (const p of (plus || []).filter(p => p.team_id === s.team_id)) { const c = (cps || []).find(x => x.id === p.carpool_id); if (!c) continue;
@@ -194,18 +197,46 @@ async function renderHome() {
       if (m) return { c, r: (rides || []).find(x => x.carpool_id === c.id && x.session_id === m.id), plus: true }; }
     return null; };
   const trips = []; for (const s of sess || []) { const k = s.starts_on + '|' + parkOf(s.field); let t = trips.find(x => x.k === k); if (!t) trips.push(t = { k, day: s.starts_on, list: [] }); t.list.push(s); }
-  const myDrives = (rides || []).filter(r => r.driver === me.id).length;
+  const myReq = t => (reqs || []).find(q => q.family_id === me.id && t.list.some(s => s.id === q.session_id));
+  const myDrives = (rides || []).filter(r => r.driver === me.id).length + (reqs || []).filter(q => q.driver === me.id).length;
   const rows = trips.map(t => {
-    const covers = t.list.map(cover), d = covers.find(x => x?.r?.driver), any = covers.find(Boolean);
-    const who = d ? (d.r.driver === me.id ? '<span class="ok">You drive</span>' : `<span class="meta">${esc(people[d.r.driver] || 'Carpool')} drives</span>`) : any ? `<a class="btn sm" href="#carpools/${any.c.id}">Pick driver</a>` : '<span class="meta">No carpool yet</span>';
-    const first = t.list[0];
-    return `<div class="sess"><div class="when">${dayName(t.day)} ${dateLabel(t.day).split(' ')[1]}<small>${esc(first.time_label.split('–')[0])}${t.list.length > 1 ? ' + ' + (t.list.length - 1) : ''}</small></div>
+    const covers = t.list.map(cover), d = covers.find(x => x?.r?.driver), any = covers.find(Boolean), q = myReq(t);
+    let who;
+    if (d) who = d.r.driver === me.id ? '<span class="ok">You drive</span>' : `<span class="meta">${esc(people[d.r.driver] || 'Carpool')} drives</span>`;
+    else if (q && q.status === 'taken') who = `<span class="ok">${esc(dirBy[q.driver]?.family_name || 'A family')} is driving</span><br><button class="btn sm" data-rc="${q.id}">Contact</button>`;
+    else if (q) who = `<span class="meta">Ride requested · waiting</span><br><button class="btn sm" data-unreq="${q.id}">Cancel</button>`;
+    else who = `${any ? `<a class="btn sm" href="#carpools/${any.c.id}">Pick driver</a> ` : ''}<button class="btn sm pri" data-req="${t.list[0].id}" data-n="${t.list.length}" data-note="${esc(t.list.map(s => `${kidName(teams.find(x => x.id === s.team_id))} ${s.time_label}`).join(', '))}">Need a ride</button>`;
+    return `<div class="sess"><div class="when">${dayName(t.day)} ${dateLabel(t.day).split(' ')[1]}<small>${esc(t.list[0].time_label.split('–')[0])}${t.list.length > 1 ? ' + ' + (t.list.length - 1) : ''}</small></div>
     <div>${t.list.map(s => { const tm = teams.find(x => x.id === s.team_id); return `<div><b>${esc(kidName(tm))}</b>${tm?.player_first_name ? ` <span class="meta">${esc(tm.name)}</span>` : ''}<div class="meta">${esc(s.kind)} · ${esc(s.time_label)} · ${esc(s.field)}</div></div>`; }).join('')}
-    ${t.list.length > 1 ? '<span class="tag offer">One trip</span>' : ''}</div><div>${who}</div></div>`;
+    ${t.list.length > 1 ? '<span class="tag offer">One trip</span>' : ''}<div id="rc-${q?.id || ''}"></div></div><div>${who}</div></div>`;
   }).join('');
+  // rides other families on my teams need (next 2 weeks), and rides I'm giving
+  const open = (reqs || []).filter(q => q.status === 'open' && q.family_id !== me.id && sessBy[q.session_id]);
+  const giving = (reqs || []).filter(q => q.driver === me.id && sessBy[q.session_id]);
+  const reqCard = (q, act) => { const s = sessBy[q.session_id], f = dirBy[q.family_id] || {};
+    return `<div class="item"><div><h3>${esc(f.family_name || 'A Velocity family')}</h3><div class="meta">${dayName(s.starts_on)} ${esc(dateLabel(s.starts_on))} · ${esc(s.time_label)} · ${esc(s.field)} · ${esc(teamName(s.team_id))}</div>
+     <div class="meta">${q.riders} player${q.riders > 1 ? 's' : ''}${f.town ? ' · ' + esc(f.town) : ''}${f.miles_apart != null ? ' · about ' + esc(f.miles_apart) + ' mi from you' : ''}${f.i_drive_extra_min != null ? ' · adds about ' + esc(f.i_drive_extra_min) + ' min' : ''}</div>
+     ${q.note ? `<div class="meta">“${esc(q.note)}”</div>` : ''}<div id="rc-${q.id}"></div></div><div>${act}</div></div>`; };
   app.innerHTML = `<section class="hero"><h1>Hi, ${esc(fam.family_name)}</h1><p>${teams.map(t => esc(t.player_first_name ? t.player_first_name + ' · ' + t.name : t.name)).join('<br>')}${myDrives ? `<br>You’re driving ${myDrives} time${myDrives > 1 ? 's' : ''} in the next 2 weeks` : ''}</p></section>
-  <section class="card"><h2>Next two weeks</h2><p class="sub">Practices and games for all your players. When siblings are at the same park on the same day, it’s shown as one trip.</p>${rows || '<p class="empty">No practices posted for the next two weeks yet.</p>'}</section>
-  ${(cps || []).length ? '' : '<section class="card"><h3>Start a carpool</h3><p class="sub">Find families near you on your team, then make a carpool to share the driving.</p><a class="btn pri" href="#find">Find families</a></section>'}`;
+  ${giving.length ? `<section class="card"><h2>Rides you’re giving</h2><div class="list">${giving.map(q => reqCard(q, `<div class="actions" style="margin:0"><button class="btn sm pri" data-rc="${q.id}">Pickup details</button><button class="btn sm" data-release="${q.id}">Can’t make it</button></div>`)).join('')}</div></section>` : ''}
+  <section class="card"><h2>Next two weeks</h2><p class="sub">Practices and games for all your players. Siblings at the same park on the same day show as one trip. Need a ride for just one practice? Tap <b>Need a ride</b> and drivers on the team will see it.</p>${rows || '<p class="empty">No practices posted for the next two weeks yet.</p>'}</section>
+  ${open.length ? `<section class="card"><h2>Rides needed on your team${teams.length > 1 ? 's' : ''}</h2><p class="sub">${fam.can_drive ? 'Tap <b>I can drive</b> to take one. You’ll both see each other’s contact details and the pickup address.' : 'Families who drive can take these. Set your family to Drive or Take turns on the Family tab to help.'}</p>
+   <div class="list">${open.sort((a, b) => (dirBy[a.family_id]?.miles_apart ?? 99) - (dirBy[b.family_id]?.miles_apart ?? 99)).map(q => reqCard(q, fam.can_drive ? `<button class="btn sm pri" data-take="${q.id}">I can drive</button>` : '')).join('')}</div></section>` : ''}
+  ${(cps || []).length ? '' : '<section class="card"><h3>Start a regular carpool</h3><p class="sub">For the same nights every week, find families near you and make a carpool to share the driving.</p><a class="btn pri" href="#find">Find families</a></section>'}`;
+  app.onclick = async e => {
+    const b = e.target.closest('[data-req],[data-unreq],[data-take],[data-release],[data-rc]'); if (!b) return; b.disabled = true;
+    if (b.dataset.req) { const s = sessBy[+b.dataset.req];
+      const { error } = await sb.from('ride_requests').insert({ session_id: s.id, family_id: me.id, team_id: s.team_id, riders: +b.dataset.n || 1, note: b.dataset.n > 1 ? b.dataset.note : null });
+      if (error) { b.disabled = false; return fail(error); } toast('Ride requested. Drivers on the team will see it.'); return renderHome(); }
+    if (b.dataset.unreq) { const { error } = await sb.from('ride_requests').delete().eq('id', b.dataset.unreq); if (error) return fail(error); toast('Request cancelled'); return renderHome(); }
+    if (b.dataset.take) { const { error } = await sb.rpc('take_ride_request', { req: b.dataset.take }); if (error) { b.disabled = false; return fail(error); } toast('Thanks! You’re driving. Pickup details are at the top.'); return renderHome(); }
+    if (b.dataset.release) { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.disabled = false; b.textContent = 'Tap again to give it back'; return; }
+      const { error } = await sb.rpc('release_ride_request', { req: b.dataset.release }); if (error) return fail(error); toast('The ride is open again for other drivers'); return renderHome(); }
+    if (b.dataset.rc) { const { data, error } = await sb.rpc('ride_request_contact', { req: b.dataset.rc }); if (error || !data?.length) { b.disabled = false; return fail(error, 'Details not available'); }
+      const c = data[0], q = (reqs || []).find(x => x.id === b.dataset.rc), s = sessBy[q.session_id], addr = c.street ? `${c.street}, ${c.city || ''}, NC ${c.zip || ''}` : '';
+      const route = c.role === 'rider' && addr && fam.street ? `<br><a href="${mapsDir(addrOf(fam), placeOfP(s.field), [addr])}" target="_blank" rel="noopener">Route: your home → pickup → field</a>` : '';
+      $('#rc-' + q.id).innerHTML = `<div class="contact"><b>${esc(c.family_name)}</b> (${c.role === 'driver' ? 'driving' : 'pickup'})<br>${esc(c.email)}${c.phone ? '<br>' + esc(c.phone) : ''}${addr ? '<br>' + esc(addr) : ''}${route}</div>`; b.remove(); }
+  };
 }
 
 // ---------------- find families ----------------
