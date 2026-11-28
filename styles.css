@@ -117,3 +117,13 @@ label.inline{display:inline;margin:0;font-size:14px}
 .jump a{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:7px 14px;text-decoration:none;font-weight:600;font-size:14px}
 @media(max-width:520px){.stats b{font-size:26px}.tabs a{font-size:12px}.brand b{font-size:20px}.brand img{height:38px}}
 .toplinks .link{white-space:nowrap}.helpbtn{padding:5px 11px;font-size:14px;line-height:1.2}
+.tag.game{background:var(--accbg);color:#fff;border-color:transparent}
+.tag.cancel{background:var(--warn);color:#fff;border-color:transparent}
+.struck{text-decoration:line-through}
+.mini-steps{margin:10px 0 0;padding-left:20px;color:var(--mut);font-size:14px}.mini-steps li{margin:2px 0}
+input[type=date],input[type=time]{width:100%;min-height:46px;padding:9px 12px;border:1px solid var(--line);border-radius:10px;background:var(--soft);font-size:16px}
+.gform{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:4px 14px 14px;margin-top:12px}
+.gform label input{margin-top:5px;font-weight:400}
+.sum-h{cursor:pointer;font:700 22px "Barlow Condensed",sans-serif;color:var(--acc);min-height:44px;display:list-item}
+.mgr{display:flex;justify-content:space-between;align-items:center;gap:10px;background:var(--panel);border:2px solid var(--gold);border-radius:14px;padding:12px 16px;margin:0 0 14px;text-decoration:none;color:var(--ink)}
+.mgr b{color:var(--acc);white-space:nowrap;flex:none}.mgr span{min-width:0}

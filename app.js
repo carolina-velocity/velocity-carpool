@@ -32,7 +32,7 @@ const DEF_NOTIFY = { remind_driver: true, remind_rider: true, remind_unfilled: t
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app');
-let me = null, fam = null, teams = [], isAdmin = false, isPro = false, chatSub = null, alertSub = null, cleanups = [];
+let me = null, fam = null, teams = [], isAdmin = false, isPro = false, managed = [], chatSub = null, alertSub = null, cleanups = [];
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3500); }
@@ -60,7 +60,7 @@ async function boot() {
 async function loadMe() {
   const [{ data: f }, { data: a }, { data: st }] = await Promise.all([sb.from('families').select('*').eq('id', me.id).maybeSingle(), sb.rpc('admin_teams'), sb.from('app_settings').select('*').eq('key', 'pro').maybeSingle()]);
   fam = f || null; isAdmin = !!(a && a.length); isPro = !!st?.value?.enabled;
-  if (fam) { const { data: t } = await sb.from('my_teams').select('*'); teams = t || []; }
+  if (fam) { const [{ data: t }, { data: m }] = await Promise.all([sb.from('my_teams').select('*'), sb.from('team_managers').select('team_id').eq('family_id', me.id)]); teams = t || []; managed = (m || []).map(x => x.team_id); }
   $('#adminLink').hidden = !isAdmin;
   if (fam && !alertSub) alertSub = sb.channel('alerts-' + me.id).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `family_id=eq.${me.id}` }, p => {
     const n = p.new; if (n.kind === 'chat' && location.hash === '#carpools/' + n.ref) { markRead({ kind: 'chat', ref: n.ref }); return; }
@@ -73,13 +73,14 @@ async function route() {
   if (!me) { $('#tabs').hidden = true; $('#adminLink').hidden = true; return renderLogin(); }
   await loadMe();
   const [view, arg, arg2] = (location.hash.slice(1) || 'home').split('/');
-  app.onclick = null; app.onchange = null;
+  app.onclick = null; app.onchange = null; app.onsubmit = null;
   if (view === 'help') { $('#tabs').hidden = !fam || !teams.length; renderHelp(); return window.scrollTo(0, 0); }
+  if (view === 'schedule' && isAdmin && (!fam || !teams.length)) { $('#tabs').hidden = true; app.innerHTML = '<p class="loading">Loading…</p>'; return renderSchedule(arg).catch(e => fail(e)); }
   if (view === 'admin' && isAdmin) { $('#tabs').hidden = !fam || !teams.length; app.innerHTML = '<p class="loading">Loading…</p>'; return renderAdmin().catch(e => fail(e)); }
   if (!fam) { $('#tabs').hidden = true; return renderSetup(); }
   if (!teams.length && view !== 'admin') { $('#tabs').hidden = true; return renderJoin(true); }
   $('#tabs').hidden = false;
-  const tab = { history: 'profile', join: 'profile', track: 'home', drive: 'home' }[view] || view;
+  const tab = { history: 'profile', join: 'profile', schedule: 'profile', track: 'home', drive: 'home' }[view] || view;
   document.querySelectorAll('#tabs a').forEach(a => a.setAttribute('aria-current', a.dataset.tab === tab ? 'page' : 'false'));
   refreshDot(); refreshBadge();
   app.innerHTML = '<p class="loading">Loading…</p>';
@@ -89,6 +90,7 @@ async function route() {
     else if (view === 'carpools') await renderCarpools();
     else if (view === 'alerts') await renderAlerts();
     else if (view === 'history') await renderHistory();
+    else if (view === 'schedule') await renderSchedule(arg);
     else if (view === 'track') await renderTrack(arg, arg2);
     else if (view === 'drive') await renderDrive(arg);
     else if (view === 'profile') renderProfile();
@@ -235,6 +237,7 @@ async function renderHome() {
   const inTrip = (t, sid) => t.list.some(s => s.id === sid);
   const isLive = (sid, drv) => (live || []).find(l => l.session_id === sid && l.driver === drv);
   const info = t => {
+    if (t.list.every(s => s.status === 'cancelled')) return { cls: 'none', text: 'Cancelled. No ride needed.', acts: '' };
     const covers = t.list.map(cover), d = covers.find(x => x?.r?.driver), any = covers.find(Boolean);
     const q = (reqs || []).find(x => x.family_id === me.id && inTrip(t, x.session_id));
     const mine = (offers || []).find(o => o.family_id === me.id && inTrip(t, o.session_id));
@@ -249,14 +252,16 @@ async function renderHome() {
     if (q) return { cls: 'wait', text: 'Ride requested · waiting for a driver', acts: `<button class="btn sm" data-unreq="${q.id}">Cancel request</button>` };
     if (giving.length) return { cls: 'drive', text: `You’re driving ${giving.map(x => esc(nm(x.family_id))).join(', ')}`, acts: startBtn(giving[0].session_id) };
     return { cls: 'none', text: any ? 'Your carpool hasn’t picked a driver' : 'No carpool for this one. Driving yourself? Nothing to do.',
-      acts: `${any ? `<a class="btn sm" href="#carpools/${any.c.id}">Pick a driver</a>` : ''}<button class="btn sm pri" data-req="${t.list[0].id}" data-n="${t.list.length}" data-note="${esc(t.list.map(s => `${kidName(teams.find(x => x.id === s.team_id))} ${s.time_label}`).join(', '))}">Need a ride</button><button class="btn sm" data-offer="${t.list[0].id}">Offer seats</button>` };
+      acts: `${any ? `<a class="btn sm" href="#carpools/${any.c.id}">Pick a driver</a>` : ''}<button class="btn sm pri" data-req="${(t.list.find(s => s.status !== 'cancelled') || t.list[0]).id}" data-n="${t.list.filter(s => s.status !== 'cancelled').length}" data-note="${esc(t.list.map(s => `${kidName(teams.find(x => x.id === s.team_id))} ${s.time_label}`).join(', '))}">Need a ride</button><button class="btn sm" data-offer="${(t.list.find(s => s.status !== 'cancelled') || t.list[0]).id}">Offer seats</button>` };
   };
-  const kidsLine = t => t.list.map(s => { const tm = teams.find(x => x.id === s.team_id); return `<div><b>${esc(kidName(tm))}</b>${tm?.player_first_name ? ` <span class="meta">${esc(tm.name)}</span>` : ''}<div class="meta">${esc(s.kind)} · ${esc(s.time_label)} · ${esc(s.field)}</div></div>`; }).join('');
+  const kidsLine = t => t.list.map(s => { const tm = teams.find(x => x.id === s.team_id), off = s.status === 'cancelled';
+    const what = s.kind === 'Game' ? `<span class="tag game">Game${s.home_away ? ' · ' + HA[s.home_away] : ''}</span>${s.opponent ? ' vs ' + esc(s.opponent) : ''}` : 'Practice';
+    return `<div><b>${esc(kidName(tm))}</b>${tm?.player_first_name ? ` <span class="meta">${esc(tm.name)}</span>` : ''}${off ? ' <span class="tag cancel">Cancelled</span>' : ''}<div class="meta${off ? ' struck' : ''}">${what} · ${esc(s.time_label)} · ${esc(s.field)}</div>${s.note && !off ? `<div class="meta">“${esc(s.note)}”</div>` : ''}</div>`; }).join('');
   const slot = (t, i) => `<div class="slot" data-slot><p class="status ${i.cls}">${i.text}</p><div class="actions" style="margin-top:6px">${i.acts}</div><div class="rcbox"></div></div>`;
   const rows = trips.map(t => { const i = info(t);
     return `<div class="sess"><div class="when">${dayName(t.day)} ${dateLabel(t.day).split(' ')[1]}<small>${esc(t.list[0].time_label.split('–')[0])}</small></div>
     <div>${kidsLine(t)}${t.list.length > 1 ? '<span class="tag offer">One trip for both</span>' : ''}${slot(t, i)}</div></div>`; }).join('');
-  const next = trips[0];
+  const next = trips.find(t => !t.list.every(s => s.status === 'cancelled'));
   // the other families' asks and offers
   const open = (reqs || []).filter(q => q.status === 'open' && q.family_id !== me.id && sessBy[q.session_id]);
   const giving = (reqs || []).filter(q => q.driver === me.id && q.status === 'taken' && sessBy[q.session_id]);
@@ -274,6 +279,7 @@ async function renderHome() {
   const steps = [[true, 'Set up your family and join your team'], [!!fam.street, 'Add your home address so you can see who lives near you', '#profile'], [!!fam.phone, 'Add a mobile number so drivers can reach you', '#profile'], [!!didSomething, 'Ask for a ride, offer seats, or start a carpool', '#help']];
   const showStart = !steps.every(s => s[0]) && store.get('vc-start-hide') !== '1';
   app.innerHTML = `<section class="hero"><h1>Hi, ${esc(fam.family_name)}</h1><p>${teams.map(t => esc(t.player_first_name ? t.player_first_name + ' · ' + t.name : t.name)).join('<br>')}</p></section>
+  ${managed.length ? `<a class="mgr" href="#schedule/${esc(managed[0])}"><span>📋 You’re the team manager${managed.length > 1 ? '' : ' for ' + esc(teamName(managed[0]))}</span><b>Manage games →</b></a>` : ''}
   ${showStart ? `<section class="card start"><div class="row-between"><h2>Getting started</h2><button class="link" id="hideStart">Hide</button></div>
     <div class="how"><div><b>🙋</b><span><b>Need a ride once?</b> Find the practice below and tap <b>Need a ride</b>. Families on your team get an alert.</span></div>
     <div><b>🚗</b><span><b>Driving anyway?</b> Tap <b>Offer seats</b> and teammates can ride along.</span></div>
@@ -287,7 +293,8 @@ async function renderHome() {
     ${seats.map(o => { const s = sessBy[o.session_id]; return `<div class="item"><div><h3>${esc(nm(o.family_id))}</h3><div class="meta">${whenLine(s)}</div><div class="meta">${seatsLeft(o)} seat${seatsLeft(o) > 1 ? 's' : ''} left${away(o.family_id)}</div>${o.note ? `<div class="meta">“${esc(o.note)}”</div>` : ''}</div><button class="btn sm pri" data-claim="${o.id}" data-n="${Math.min(kidsAt(s), seatsLeft(o))}">Ride along</button></div>`; }).join('')}</div></section>` : ''}
   ${open.length ? `<section class="card"><h2>Teammates who need a ride</h2><p class="sub">Closest families first. Tap <b>I can drive</b> and you’ll both get each other’s contact details and the pickup address.</p>
    <div class="list">${open.sort((a, b) => (dirBy[a.family_id]?.miles_apart ?? 99) - (dirBy[b.family_id]?.miles_apart ?? 99)).map(q => reqCard(q, `<button class="btn sm pri" data-take="${q.id}">I can drive</button>`)).join('')}</div></section>` : ''}
-  <section class="card"><h2>Your next two weeks</h2><p class="sub">Every practice and game for your players. Siblings at the same park on the same day show as one trip.</p>${rows || '<p class="empty">No practices posted for the next two weeks yet. Your club adds them here.</p>'}</section>
+  <section class="card"><h2>Your next two weeks</h2><p class="sub">Every practice and game for your players. Siblings at the same park on the same day show as one trip.</p>${rows || '<p class="empty">Nothing posted for the next two weeks yet. Practices come from the club and games from your team manager.</p>'}
+   <p class="meta" style="margin-top:8px">A game missing or wrong? <a href="#help">See how games get added</a>.</p></section>
   ${(cps || []).length ? '' : '<section class="card"><h3>Start a regular carpool</h3><p class="sub">Driving the same nights every week? Find families near you on your team and take turns.</p><a class="btn pri" href="#find">Find families near me</a></section>'}
   <section class="card"><div class="row-between"><div><h3>Ride history ${isPro ? proTag : ''}</h3><p class="sub" style="margin:2px 0 0">Every drive you gave and ride you got this season.</p></div><a class="btn sm" href="#history">Open</a></div></section>`;
   $('#hideStart') && ($('#hideStart').onclick = () => { store.set('vc-start-hide', '1'); $('.start').remove(); });
@@ -567,7 +574,7 @@ function renderProfile() {
    ${ck('app_updates', 'Updates on my rides and carpools (a driver said yes, a ride changed, a carpool request)')}
    ${ck('app_chat', 'New carpool chat messages')}
    <div class="actions"><button class="btn pri" id="nsave">Save notifications</button></div>` : '<p class="sub">Choose which reminders and alerts you get. Part of Velocity Carpool Pro; ask your club to turn it on.</p>'}</section>
-  <section class="card" id="tm-card"><h2>Your teams</h2><div class="list">${teams.map(t => `<div class="item"><div><h3>${esc(t.name)}</h3><div class="meta">Coach ${esc(t.coach || '')}${t.player_first_name ? ' · ' + esc(t.player_first_name) : ''}</div></div><button class="btn sm" data-leave="${esc(t.id)}">Leave</button></div>`).join('')}</div>
+  <section class="card" id="tm-card"><h2>Your teams</h2><div class="list">${teams.map(t => `<div class="item"><div><h3>${esc(t.name)}</h3><div class="meta">Coach ${esc(t.coach || '')}${t.player_first_name ? ' · ' + esc(t.player_first_name) : ''}${managed.includes(t.id) ? ' · <b>you’re the team manager</b>' : ''}</div></div><div class="actions" style="margin:0">${managed.includes(t.id) ? `<a class="btn sm pri" href="#schedule/${esc(t.id)}">Manage games</a>` : ''}<button class="btn sm" data-leave="${esc(t.id)}">Leave</button></div></div>`).join('')}</div>
   <div class="actions"><a class="btn" href="#join">Join another team</a></div></section>
   <section class="card"><div class="row-between"><div><h3>Ride history ${isPro ? proTag : ''}</h3><p class="sub" style="margin:2px 0 0">Drives you gave, rides you got, miles driven.</p></div><a class="btn sm" href="#history">Open</a></div></section>
   <section class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(me.email)}.</p><div class="actions"><a class="btn" href="#help">Help</a><button class="btn" id="out">Sign out</button><button class="btn" id="del">Remove my family from the app</button></div></section>`;
@@ -604,6 +611,11 @@ function renderHelp() {
       ['I’m driving anyway and have room.', 'On Home, tap <b>Offer seats</b> on that practice and pick how many. Your team gets an alert and families can claim a seat.'],
       ['A teammate needs a ride and I can help.', 'Under <b>Teammates who need a ride</b>, tap <b>I can drive</b>. Their address, phone and a Google Maps route show under <b>Rides you’re giving</b> → <b>Pickup details</b>.'],
       ['I can’t make a ride I said yes to.', 'Under <b>Rides you’re giving</b>, tap <b>Can’t make it</b>. The ride opens again and the family gets an alert.']]],
+    ['Games', [
+      ['My team’s game isn’t showing (or the time is wrong).', 'Games are added by your team’s <b>team manager</b>, a parent the club picks for each team. Let your team manager know, and once they update it, everyone on the team sees the change and gets an alert.'],
+      ['Who adds practices and games?', 'The club adds practices for every team. Each team manager adds, changes and cancels their own team’s games.'],
+      ['A game was cancelled. What happens to my ride?', 'The game shows as <b>Cancelled</b> on Home and no ride is needed. Everyone on the team gets an alert.'],
+      ['I’m the team manager. How do I add games?', 'Go to <b>Family</b>, find your team and tap <b>Manage games</b>. Add one game at a time, or paste the whole season from a spreadsheet. You can edit, cancel or delete games there too.']]],
     ['Regular carpools', [
       ['How do I set up a carpool for the same nights every week?', '1. On <b>Find</b>, tap <b>Ask to carpool</b> on families near you. 2. When they say yes, go to <b>Carpools</b> and create one. 3. Add the families and pick who drives each practice, or tap <b>Fill in turns</b>.'],
       ['How do the kids get to the driver?', 'In each carpool, every family picks: the driver picks us up, we drop off at the driver’s house, or we meet at a spot (like a store parking lot halfway).'],
@@ -621,27 +633,158 @@ function renderHelp() {
   ${qa.map(([h, list]) => `<section class="card"><h2>${esc(h)}</h2>${list.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${a}</p></details>`).join('')}</section>`).join('')}`;
 }
 
+// ---------------- schedule import (practices and games), shared by club admins and team managers ----------------
+const normName = s => String(s || '').toLowerCase().replace(/[^a-z0-9]/g, '');
+const TEMPLATE = {
+  practice: 'Date\tDay\tTime\tField\tTeam\tCoach\n12/02/2026\tWed\t5:30-6:45\tPleasant Park 4\tU12 Girls Pre GA Aspire\tKupono',
+  game: 'Date\tTime\tLocation\tTeam\tOpponent\tHome/Away\tNote\n12/05/2026\t10:00-11:30\tLee County 5\tU14 Boys MLS Next\tNCFC Youth\tAway\tWhite jerseys'
+};
+function parseSchedule(text, mode, byName, fixedTeam) {
+  const lines = String(text || '').split(/\r?\n/).filter(l => l.trim()), rows = [], bad = new Set();
+  if (!lines.length) return { rows, bad };
+  const sep = lines[0].includes('\t') ? '\t' : ',', hn = s => s.toLowerCase().replace(/[^a-z]/g, '');
+  const head = lines[0].split(sep).map(hn), hasHead = head.includes('date');
+  const at = names => head.findIndex(h => names.includes(h));
+  const col = hasHead ? { date: at(['date']), time: at(['time', 'start', 'starttime']), field: at(['field', 'location', 'site', 'park', 'venue']), team: at(['team']), type: at(['type', 'kind']), opp: at(['opponent', 'vs', 'against']), ha: at(['homeaway', 'ha', 'homeoraway']), note: at(['note', 'notes']) }
+    : mode === 'game' ? { date: 0, time: 1, field: 2, team: 3, opp: 4, ha: 5, note: 6, type: -1 } : { date: 0, time: 2, field: 3, team: 4, type: 6, opp: -1, ha: -1, note: -1 };
+  for (const line of hasHead ? lines.slice(1) : lines) {
+    const c = line.split(sep).map(x => x.trim()), g = k => col[k] >= 0 ? (c[col[k]] || '') : '';
+    let d = g('date'); const us = d.match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/); if (us) d = `${us[3].length === 2 ? '20' + us[3] : us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(d)) continue;
+    const tid = fixedTeam || byName[normName(g('team'))]; if (!tid) { if (g('team')) bad.add(g('team')); continue; }
+    const field = g('field'), time = g('time'); if (!field || !time) continue;
+    const kind = mode === 'game' || /game/i.test(g('type')) ? 'Game' : 'Practice';
+    const row = { team_id: tid, starts_on: d, time_label: time.replace(/\s*-\s*/, '–'), field, site: null, kind };
+    if (kind === 'Game') Object.assign(row, { opponent: g('opp') || null, home_away: /^a/i.test(g('ha')) ? 'away' : /^h/i.test(g('ha')) ? 'home' : null, note: g('note') || null });
+    rows.push(row);
+  }
+  return { rows, bad };
+}
+// The import box: mode switch (club admin only), template, paste, replace option
+function importBox(id, { fixedTeam = null, gamesOnly = false } = {}) {
+  return `<div id="${id}" class="importer">
+  ${gamesOnly ? '' : '<div class="seg" role="group" aria-label="What are you importing?" data-imode><button type="button" data-m="practice" aria-pressed="true">Practices</button><button type="button" data-m="game" aria-pressed="false">Games</button></div>'}
+  <ol class="mini-steps"><li>Tap <b>Copy template</b> and paste it into a Google Sheet.</li><li>Fill in one row per ${gamesOnly ? 'game' : '<span data-word>practice</span>'}${fixedTeam ? '' : ' (team names must match the app)'}.</li><li>Copy all the rows, including the header, and paste them below.</li></ol>
+  <div class="actions" style="margin-top:6px"><button type="button" class="btn sm" data-tpl>Copy template</button></div>
+  <textarea data-paste style="min-height:130px;margin-top:10px" aria-label="Paste the schedule here" placeholder="Paste here"></textarea>
+  <label class="check" style="color:var(--ink)"><input type="checkbox" data-repl> <span data-repltxt>Replace upcoming ${gamesOnly ? 'games' : 'practices'} for the teams you paste (use after a schedule change)</span></label>
+  <div class="actions"><button type="button" class="btn pri" data-imp>Import</button><span class="meta" data-msg></span></div></div>`;
+}
+function wireImport(id, { byName = {}, fixedTeam = null, gamesOnly = false, done } = {}) {
+  const box = document.getElementById(id); if (!box) return;
+  let mode = gamesOnly ? 'game' : 'practice';
+  const sync = () => { box.querySelectorAll('[data-imode] button').forEach(b => b.setAttribute('aria-pressed', b.dataset.m === mode));
+    box.querySelectorAll('[data-word]').forEach(w => { w.textContent = mode === 'game' ? 'game' : 'practice'; });
+    box.querySelector('[data-repltxt]').textContent = `Replace upcoming ${mode === 'game' ? 'games' : 'practices'} for ${fixedTeam ? 'this team' : 'the teams you paste'} (use after a schedule change)`; };
+  box.onclick = async e => {
+    const m = e.target.closest('[data-imode] [data-m]'); if (m) { mode = m.dataset.m; return sync(); }
+    if (e.target.closest('[data-tpl]')) { let t = TEMPLATE[mode]; if (fixedTeam) t = t.split('\n').map(l => l.split('\t').filter((_, i) => i !== 3).join('\t')).join('\n');
+      try { await navigator.clipboard.writeText(t); toast('Template copied. Paste it into a Google Sheet.'); } catch { box.querySelector('[data-paste]').value = t; toast('Template added to the box. Copy it from there.'); } return; }
+    const b = e.target.closest('[data-imp]'); if (!b) return;
+    const { rows, bad } = parseSchedule(box.querySelector('[data-paste]').value, mode, byName, fixedTeam), msg = box.querySelector('[data-msg]');
+    if (!rows.length) return toast(`No ${mode === 'game' ? 'games' : 'practices'} found. Check the dates and that you copied the header row.`);
+    b.disabled = true; msg.textContent = `Importing ${rows.length}…`;
+    if (box.querySelector('[data-repl]').checked) for (const t of new Set(rows.map(r => r.team_id))) await sb.from('sessions').delete().eq('team_id', t).eq('kind', mode === 'game' ? 'Game' : 'Practice').gte('starts_on', todayISO());
+    let n = 0; for (let i = 0; i < rows.length; i += 400) { const { error } = await sb.from('sessions').upsert(rows.slice(i, i + 400), { onConflict: 'team_id,starts_on,time_label,field', ignoreDuplicates: true }); if (error) { b.disabled = false; msg.textContent = ''; return fail(error); } n += Math.min(400, rows.length - i); }
+    b.disabled = false; msg.textContent = `Imported ${n} ${mode === 'game' ? 'game' : 'practice'}${n === 1 ? '' : 's'}${bad.size ? ` · skipped unknown teams: ${[...bad].join(', ')}` : ''}`;
+    box.querySelector('[data-paste]').value = ''; done?.();
+  };
+  sync();
+}
+
+// ---------------- team schedule: games for one team (team managers and club admins) ----------------
+const to24 = t => { const m = String(t || '').match(/(\d{1,2}):(\d{2})/); if (!m) return ''; let h = +m[1]; if (h >= 1 && h <= 7) h += 12; return String(h).padStart(2, '0') + ':' + m[2]; };
+const to12 = t => { const m = String(t || '').match(/^(\d{2}):(\d{2})/); if (!m) return ''; const h = +m[1] % 12 || 12; return h + ':' + m[2]; };
+const HA = { home: 'Home', away: 'Away' };
+function gameForm(g = {}) {
+  const [s, e] = String(g.time_label || '').split('–');
+  return `<form class="gform card-in" data-gid="${g.id || ''}">
+   <div class="row2"><label>Date<input type="date" name="d" required value="${esc(g.starts_on || '')}"></label><label>Opponent<input type="text" name="o" maxlength="60" placeholder="e.g. NCFC Youth" value="${esc(g.opponent)}"></label></div>
+   <div class="row2"><label>Starts<input type="time" name="s" required value="${to24(s)}"></label><label>Ends<input type="time" name="e" value="${to24(e)}"></label></div>
+   <label>Location and field<input type="text" name="f" list="parklist" required maxlength="80" placeholder="e.g. Lee County 5" value="${esc(g.field)}"></label>
+   <label>Home or away</label><div class="seg" role="group" aria-label="Home or away" data-ha><button type="button" data-h="home" aria-pressed="${g.home_away === 'home'}">Home</button><button type="button" data-h="away" aria-pressed="${g.home_away === 'away'}">Away</button></div>
+   <label>Note for families <small style="font-weight:400">(optional)</small><input type="text" name="n" maxlength="160" placeholder="e.g. Arrive 45 minutes early, white jerseys" value="${esc(g.note)}"></label>
+   <div class="actions"><button class="btn pri">Save game</button><button type="button" class="btn" data-closeform>Cancel</button></div></form>`;
+}
+async function renderSchedule(teamId) {
+  const mine = managed.includes(teamId);
+  if (!mine && !isAdmin) { app.innerHTML = '<div class="card"><p class="err">Only this team’s manager can change its games.</p><a class="btn" href="#home">Back</a></div>'; return; }
+  await loadParks();
+  const [{ data: games }, { data: at }] = await Promise.all([
+    sb.from('sessions').select('*').eq('team_id', teamId).eq('kind', 'Game').gte('starts_on', todayISO()).order('starts_on').order('time_label'),
+    isAdmin ? sb.rpc('admin_teams') : Promise.resolve({ data: [] })]);
+  const tname = teams.find(t => t.id === teamId)?.name || (at || []).find(t => t.id === teamId)?.name || teamId;
+  app.innerHTML = `<p><a href="${mine ? '#profile' : '#admin'}" class="meta">← ${mine ? 'Family' : 'Club admin'}</a></p>
+  <section class="card"><div class="kicker">Team manager</div><h1>${esc(tname)} games</h1><p class="sub">Families on the team see these on Home and can ask for rides or offer seats. When you add, change or cancel a game in the next 3 weeks, they get an alert.</p>
+   <div class="actions"><button class="btn pri" id="addG">+ Add a game</button></div><div id="newG"></div></section>
+  <section class="card"><h2>Upcoming games</h2><div class="list" id="glist">${(games || []).map(g => `<div class="item" data-row="${g.id}"><div>
+     <h3>${relDay(g.starts_on)}${g.status === 'cancelled' ? ' <span class="tag cancel">Cancelled</span>' : ''}</h3>
+     <div class="${g.status === 'cancelled' ? 'meta struck' : 'meta'}">${esc(g.time_label)} · ${esc(g.field)}${g.opponent ? ' · vs ' + esc(g.opponent) : ''}${g.home_away ? ' · ' + HA[g.home_away] : ''}</div>${g.note ? `<div class="meta">“${esc(g.note)}”</div>` : ''}<div class="editbox"></div></div>
+     <div class="actions" style="margin:0"><button class="btn sm" data-edit="${g.id}">Edit</button>${g.status === 'cancelled' ? `<button class="btn sm" data-restore="${g.id}">It’s back on</button>` : `<button class="btn sm" data-cancelg="${g.id}">Cancel game</button>`}<button class="btn sm" data-delg="${g.id}">Delete</button></div></div>`).join('') || '<p class="empty">No upcoming games yet. Tap <b>Add a game</b>, or paste the whole season below.</p>'}</div>
+   <p class="meta" style="margin-top:10px"><b>Cancel game</b> keeps it on the schedule as cancelled and tells families. <b>Delete</b> is for a game entered by mistake.</p></section>
+  <section class="card"><details><summary class="sum-h">Paste a whole season of games</summary><p class="sub" style="margin-top:8px">Got the schedule in a spreadsheet? Add all the games at once.</p>${importBox('tmImp', { fixedTeam: teamId, gamesOnly: true })}</details></section>
+  <datalist id="parklist">${Object.values(PARKS).map(p => `<option value="${esc(p.name)}">`).join('')}</datalist>`;
+  wireImport('tmImp', { fixedTeam: teamId, gamesOnly: true, done: () => renderSchedule(teamId) });
+  const save = async f => {
+    const fd = new FormData(f), s = to12(fd.get('s')), e = to12(fd.get('e')), ha = f.querySelector('[data-ha] [aria-pressed=true]')?.dataset.h || null;
+    const row = { team_id: teamId, kind: 'Game', starts_on: fd.get('d'), time_label: e ? `${s}–${e}` : s, field: String(fd.get('f')).trim(), opponent: String(fd.get('o')).trim() || null, home_away: ha, note: String(fd.get('n')).trim() || null };
+    if (row.starts_on < todayISO()) return toast('Pick today or a later date.');
+    const { error } = f.dataset.gid ? await sb.from('sessions').update(row).eq('id', +f.dataset.gid) : await sb.from('sessions').insert(row);
+    if (error) return fail(error, /duplicate|unique/i.test(error?.message || '') ? 'That game is already on the schedule.' : undefined);
+    toast(f.dataset.gid ? 'Game updated. Families were told if it’s in the next 3 weeks.' : 'Game added'); renderSchedule(teamId);
+  };
+  app.onsubmit = e => { const f = e.target.closest('.gform'); if (!f) return; e.preventDefault(); save(f); };
+  app.onclick = async e => {
+    const h = e.target.closest('[data-ha] [data-h]'); if (h) { const on = h.getAttribute('aria-pressed') !== 'true'; h.parentElement.querySelectorAll('button').forEach(x => x.setAttribute('aria-pressed', 'false')); h.setAttribute('aria-pressed', on); return; }
+    if (e.target.closest('#addG')) { $('#newG').innerHTML = gameForm({}); $('#newG [name=d]').focus(); return; }
+    if (e.target.closest('[data-closeform]')) { e.target.closest('.gform').remove(); return; }
+    const b = e.target.closest('[data-edit],[data-cancelg],[data-restore],[data-delg]'); if (!b) return;
+    const g = (games || []).find(x => x.id === +(b.dataset.edit || b.dataset.cancelg || b.dataset.restore || b.dataset.delg));
+    if (b.dataset.edit) { const box = b.closest('[data-row]').querySelector('.editbox'); box.innerHTML = box.innerHTML ? '' : gameForm(g); return; }
+    if ((b.dataset.cancelg || b.dataset.delg) && b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
+    const q = b.dataset.delg ? sb.from('sessions').delete().eq('id', g.id) : sb.from('sessions').update({ status: b.dataset.cancelg ? 'cancelled' : 'scheduled' }).eq('id', g.id);
+    const { error } = await q; if (error) return fail(error);
+    toast(b.dataset.delg ? 'Game deleted' : b.dataset.cancelg ? 'Game cancelled. Families were told.' : 'Game is back on'); renderSchedule(teamId);
+  };
+}
+
 // ---------------- club admin ----------------
 async function renderAdmin() {
   const [{ data: ts }, { data: parks }] = await Promise.all([sb.rpc('admin_teams'), sb.from('parks').select('*').order('name')]);
   const total = (ts || []).reduce((n, t) => n + Number(t.families), 0);
-  app.innerHTML = `<section class="card"><h2>Club admin</h2><p class="sub">${total} team sign-ups · share each code with that team’s coach. Make a new code if one gets shared too widely.</p>
+  const byName = Object.fromEntries((ts || []).map(t => [normName(t.name), t.id]));
+  app.innerHTML = `<nav class="jump" aria-label="On this page"><a href="#" data-jump="a-teams">Teams &amp; codes</a><a href="#" data-jump="a-imp">Practices &amp; games</a><a href="#" data-jump="a-tm">Team managers</a><a href="#" data-jump="a-parks">Parks</a><a href="#" data-jump="a-pro">Pro</a></nav>
+  <section class="card" id="a-teams"><h2>Club admin</h2><p class="sub">${total} team sign-ups · share each code with that team’s coach. Make a new code if one gets shared too widely.</p>
   <div class="scroll"><table><thead><tr><th>Team</th><th>Coach</th><th>Code</th><th class="n">Families</th><th class="n">Carpools</th><th></th></tr></thead><tbody>
-  ${(ts || []).map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.coach || '')}</td><td><code>${esc(t.join_code)}</code></td><td class="n">${esc(t.families)}</td><td class="n">${esc(t.carpools)}</td><td><button class="btn sm" data-code="${esc(t.id)}">New code</button></td></tr>`).join('')}
+  ${(ts || []).map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.coach || '')}</td><td><code>${esc(t.join_code)}</code></td><td class="n">${esc(t.families)}</td><td class="n">${esc(t.carpools)}</td><td style="white-space:nowrap"><a class="btn sm" href="#schedule/${esc(t.id)}">Games</a> <button class="btn sm" data-code="${esc(t.id)}">New code</button></td></tr>`).join('')}
   </tbody></table></div><div class="actions"><button class="btn" id="copyCodes">Copy all codes</button></div></section>
-  <section class="card"><h2>Velocity Carpool Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats and carpools are always included.</p>
+  <section class="card" id="a-imp"><h2>Import practices and games</h2><p class="sub">Pick what you’re importing, then paste from a spreadsheet. Anything already in the app is kept; new rows are added. Practices from the Spring Practice Board (<b>Copy season for Sheets</b>) paste straight in.</p>${importBox('adImp')}</section>
+  <section class="card" id="a-tm"><h2>Team managers</h2><p class="sub">Parents who can add, change and cancel <b>games</b> for their own team (not practices). They see <b>Manage games</b> on their Family tab.</p>
+   <label for="tmTeam">Team</label><select id="tmTeam"><option value="">Choose a team…</option>${(ts || []).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select><div id="tmBox"></div></section>
+  <section class="card" id="a-pro"><h2>Velocity Carpool Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats and carpools are always included.</p>
   <p><b>${isPro ? 'Pro is ON for all families.' : 'Pro is off.'}</b></p><div class="actions"><button class="btn ${isPro ? '' : 'pri'}" id="proT">${isPro ? 'Turn Pro off' : 'Turn Pro on'}</button></div></section>
-  <section class="card"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
+  <section class="card" id="a-parks"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
   <div class="list">${(parks || []).map(p => `<div class="item"><div><h3>${esc(p.name)}</h3><div class="meta">${esc(p.address)} · ${p.lat ? `on the map (${esc(p.lat)}, ${esc(p.lng)})` : '<b>not on the map yet</b>'}</div>
     <div class="send"><input type="text" data-ll="${esc(p.key)}" placeholder="Paste location from Google Maps, e.g. 35.6653, -78.7634" aria-label="Location for ${esc(p.name)}"><button class="btn sm" data-llsave="${esc(p.key)}">Save</button></div></div></div>`).join('')}</div>
   <p class="meta" style="margin-top:8px">If a park won’t find itself: in Google Maps, right-click the fields and click the numbers at the top of the menu to copy them, then paste here.</p>
-  <div class="actions"><button class="btn" id="geo">Find parks on the map</button><span class="meta" id="geom"></span></div></section>
-  <section class="card"><h2>Import the practice schedule</h2><p class="sub">On the Spring Practice Board press <b>Copy season for Sheets</b> (or select rows in a sheet with columns Date, Day, Time, Field, Team, Coach, optional Type) and paste here. Existing sessions are kept; new ones are added.</p>
-  <textarea id="imp" style="min-height:140px" placeholder="Date	Day	Time	Field	Team	Coach	Type
-12/02/2026	Wed	5:30-6:45	Pleasant Park 4	U12 Girls Pre GA Aspire	Kupono	Practice"></textarea>
-  <label class="check" style="color:var(--ink)"><input type="checkbox" id="repl"> Replace each pasted team’s future sessions (use after a schedule change)</label>
-  <div class="actions"><button class="btn pri" id="impb">Import</button><span class="meta" id="impm"></span></div></section>`;
+  <div class="actions"><button class="btn" id="geo">Find parks on the map</button><span class="meta" id="geom"></span></div></section>`;
+  wireImport('adImp', { byName });
+  const loadTM = async team => {
+    const box = $('#tmBox'); if (!team) { box.innerHTML = ''; return; }
+    box.innerHTML = '<p class="loading">Loading…</p>';
+    const [{ data: tms }, { data: fts }] = await Promise.all([sb.from('team_managers').select('*').eq('team_id', team), sb.from('family_teams').select('family_id,player_first_name').eq('team_id', team)]);
+    const ids = [...new Set((fts || []).map(f => f.family_id))];
+    const { data: fams } = ids.length ? await sb.from('families').select('id,family_name,town').in('id', ids) : { data: [] };
+    const nmOf = id => (fams || []).find(f => f.id === id)?.family_name || 'A family', isTM = new Set((tms || []).map(t => t.family_id));
+    const others = (fams || []).filter(f => !isTM.has(f.id)).sort((a, b) => a.family_name.localeCompare(b.family_name));
+    box.innerHTML = `<div class="list" style="margin-top:12px">${(tms || []).map(t => `<div class="item"><div><h3>${esc(nmOf(t.family_id))}</h3><div class="meta">Team manager</div></div><button class="btn sm" data-untm="${t.family_id}">Remove</button></div>`).join('') || '<p class="empty">No team manager yet.</p>'}</div>
+     ${others.length ? `<label for="tmPick">Make a parent on this team a team manager</label><div class="send"><select id="tmPick">${others.map(f => `<option value="${f.id}">${esc(f.family_name)}${f.town ? ' · ' + esc(f.town) : ''}</option>`).join('')}</select><button class="btn" id="tmAdd">Make manager</button></div>` : `<p class="meta" style="margin-top:8px">${ids.length ? 'Everyone on this team is already a manager.' : 'No families have joined this team yet. Once a parent joins with the team code, you can pick them here.'}</p>`}`;
+    $('#tmAdd') && ($('#tmAdd').onclick = async () => { const { error } = await sb.from('team_managers').insert({ team_id: team, family_id: $('#tmPick').value }); if (error) return fail(error); toast('Team manager added'); loadTM(team); });
+    box.onclick = async e => { const b = e.target.closest('[data-untm]'); if (!b) return; const { error } = await sb.from('team_managers').delete().eq('team_id', team).eq('family_id', b.dataset.untm); if (error) return fail(error); toast('Removed'); loadTM(team); };
+  };
+  $('#tmTeam').onchange = e => loadTM(e.target.value);
   app.onclick = async e => {
+    const j = e.target.closest('[data-jump]'); if (j) { e.preventDefault(); document.getElementById(j.dataset.jump)?.scrollIntoView({ behavior: 'smooth' }); return; }
     const ls = e.target.closest('[data-llsave]');
     if (ls) { const v = (document.querySelector(`[data-ll="${ls.dataset.llsave}"]`)?.value || '').match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
       if (!v || Math.abs(+v[1]) > 90 || Math.abs(+v[2]) > 180) return toast('Paste it like 35.6653, -78.7634');
@@ -657,22 +800,6 @@ async function renderAdmin() {
   $('#proT').onclick = async () => { const b = $('#proT'); if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
     const { error } = await sb.from('app_settings').upsert({ key: 'pro', value: { enabled: !isPro } }); if (error) return fail(error); await loadMe(); toast(isPro ? 'Pro is on' : 'Pro is off'); renderAdmin(); };
   $('#copyCodes').onclick = async () => { try { await navigator.clipboard.writeText((ts || []).map(t => `${t.name}: ${t.join_code}`).join('\n')); toast('Codes copied'); } catch { toast('Couldn’t copy – select the table instead'); } };
-  $('#impb').onclick = async () => {
-    const byName = Object.fromEntries((ts || []).map(t => [t.name.toLowerCase().replace(/[^a-z0-9]/g, ''), t.id]));
-    const rows = [], bad = new Set();
-    for (const line of $('#imp').value.split(/\r?\n/)) {
-      const c = line.split(line.includes('\t') ? '\t' : ',').map(x => x.trim()); if (c.length < 5) continue;
-      const us = c[0].match(/^(\d{1,2})\/(\d{1,2})\/(\d{2,4})$/); if (us) c[0] = `${us[3].length === 2 ? '20' + us[3] : us[3]}-${us[1].padStart(2, '0')}-${us[2].padStart(2, '0')}`;
-      if (!/^\d{4}-\d{2}-\d{2}$/.test(c[0])) continue;
-      const id = byName[c[4].toLowerCase().replace(/[^a-z0-9]/g, '')]; if (!id) { bad.add(c[4]); continue; }
-      rows.push({ team_id: id, starts_on: c[0], time_label: c[2].replace('-', '–'), field: c[3], site: null, kind: /game/i.test(c[6] || '') ? 'Game' : 'Practice' });
-    }
-    if (!rows.length) return toast('No rows found – paste the copied season');
-    $('#impb').disabled = true; $('#impm').textContent = `Importing ${rows.length}…`;
-    if ($('#repl').checked) { for (const t of new Set(rows.map(r => r.team_id))) await sb.from('sessions').delete().eq('team_id', t).gte('starts_on', todayISO()); }
-    let n = 0; for (let i = 0; i < rows.length; i += 400) { const { error } = await sb.from('sessions').upsert(rows.slice(i, i + 400), { onConflict: 'team_id,starts_on,time_label,field', ignoreDuplicates: true }); if (error) { $('#impb').disabled = false; return fail(error); } n += Math.min(400, rows.length - i); }
-    $('#impb').disabled = false; $('#impm').textContent = `Imported ${n} sessions${bad.size ? ` · skipped unknown teams: ${[...bad].join(', ')}` : ''}`;
-  };
 }
 
 boot();
