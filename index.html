@@ -13,23 +13,24 @@
 <meta name="apple-mobile-web-app-title" content="Velocity Carpool">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
-<link rel="stylesheet" href="styles.css?v=4">
+<link rel="stylesheet" href="styles.css?v=5">
 </head>
 <body>
 <header class="top">
   <div class="brand"><img src="crest.png" alt="Carolina Velocity FC crest" height="44"><span><b>Velocity Carpool</b><small>The Velocity Way</small></span></div>
-  <button class="link" id="adminLink" hidden>Club admin</button>
+  <div class="toplinks"><button class="link" id="adminLink" hidden>Club admin</button><a class="link helpbtn" href="#help" aria-label="Help">? Help</a></div>
 </header>
 <main id="app" aria-live="polite"><p class="loading">Loading…</p></main>
 <nav class="tabs" id="tabs" hidden aria-label="Main">
   <a href="#home" data-tab="home"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11 12 4l9 7v9h-6v-6H9v6H3z"/></svg>Home</a>
   <a href="#find" data-tab="find"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m15.5 15.5 5 5"/></svg>Find<b class="dot" id="findDot" hidden></b></a>
   <a href="#carpools" data-tab="carpools"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 16V11l2-5h12l2 5v5M4 16h16M4 16v3h3v-3m10 0v3h3v-3"/><circle cx="7.5" cy="13" r=".8"/><circle cx="16.5" cy="13" r=".8"/></svg>Carpools</a>
+  <a href="#alerts" data-tab="alerts" id="alertsTab"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M6 16V11a6 6 0 0 1 12 0v5l2 2H4z"/><path d="M10 20a2 2 0 0 0 4 0"/></svg>Alerts<b class="badge" id="alertBadge" hidden></b></a>
   <a href="#profile" data-tab="profile"><svg viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8" r="4"/><path d="M4 21c1-4 4-6 8-6s7 2 8 6"/></svg>Family</a>
 </nav>
 <div class="toast" id="toast" role="status"></div>
 <script src="config.js"></script>
-<script type="module" src="app.js?v=4"></script>
+<script type="module" src="app.js?v=5"></script>
 <script>if('serviceWorker' in navigator)navigator.serviceWorker.register('sw.js').catch(()=>{});</script>
 </body>
 </html>

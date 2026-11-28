@@ -63,7 +63,7 @@ textarea{min-height:70px;resize:vertical}
 .msg small{display:block;font-size:12px;opacity:.75}
 .send{display:flex;gap:8px;margin-top:10px}.send input,.send select{flex:1}.send .btn{white-space:nowrap}
 .contact{background:var(--okbg);border-radius:10px;padding:8px 12px;margin-top:6px;font-size:15px;overflow-wrap:anywhere}
-.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;display:grid;grid-template-columns:repeat(4,1fr);background:var(--panel);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+.tabs{position:fixed;left:0;right:0;bottom:0;z-index:5;display:grid;grid-template-columns:repeat(5,1fr);background:var(--panel);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 .tabs a{display:flex;flex-direction:column;align-items:center;gap:2px;padding:8px 0 9px;color:var(--mut);text-decoration:none;font-size:13px;font-weight:600;position:relative}
 .tabs svg{width:24px;height:24px;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round}
 .tabs a[aria-current=page]{color:var(--acc)}
@@ -81,3 +81,39 @@ code{font-size:15px;background:var(--soft);padding:2px 6px;border-radius:6px;bor
 @media(prefers-reduced-motion:reduce){.toast{transition:none}}
 a{color:var(--acc)}
 [hidden]{display:none!important}
+.toplinks{display:flex;gap:6px;align-items:center}
+.helpbtn{color:#fff;font-weight:600;text-decoration:none;border:1px solid rgba(255,255,255,.5);border-radius:999px;padding:6px 12px;min-height:0}
+.badge{position:absolute;top:3px;left:calc(50% + 6px);min-width:19px;height:19px;padding:0 5px;border-radius:999px;background:var(--warn);color:#fff;font:700 12px/19px Barlow,sans-serif;text-align:center}
+.tag.pro{background:var(--gold);color:#23191b;border-color:transparent;font-size:11px;letter-spacing:.06em;vertical-align:middle}
+.hint{color:var(--mut);font-size:13px;margin:-2px 0 6px}
+.row-between{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.how{display:grid;gap:10px;margin-top:10px}
+.how>div{display:grid;grid-template-columns:34px minmax(0,1fr);gap:10px;align-items:start}
+.how>div>b{width:34px;height:34px;border-radius:50%;background:var(--accbg);color:#d4bd71;display:grid;place-items:center;font:700 17px "Barlow Condensed",sans-serif}
+.steps{list-style:none;padding:0;margin:14px 0 0;display:grid;gap:6px}
+.steps li{color:var(--ink)}.steps li.done{color:var(--ok)}
+.next{border:2px solid var(--gold)}
+.kicker{font:700 13px Barlow,sans-serif;letter-spacing:.1em;text-transform:uppercase;color:var(--gold)}
+.status{margin:8px 0 0;font-weight:600;padding:6px 10px;border-radius:10px;display:inline-block}
+.status.drive{background:var(--accbg);color:#fff}
+.status.ok{background:var(--okbg);color:var(--ok)}
+.status.wait{background:var(--garner)}
+.status.none{background:transparent;color:var(--mut);font-weight:500;padding:0}
+.slot .actions:empty{display:none}
+label.inline{display:inline;margin:0;font-size:14px}
+.alert{text-decoration:none;color:inherit}
+.alert.unread{border-color:var(--acc);background:var(--panel)}
+.alert.unread h3::before{content:"";display:inline-block;width:9px;height:9px;border-radius:50%;background:var(--acc);margin-right:7px;vertical-align:middle}
+.row-icon{display:grid;grid-template-columns:30px minmax(0,1fr);gap:8px;align-items:start}.ico{font-size:22px;line-height:1.2}
+.stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:10px;margin-top:8px}
+.stats>div{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:12px;text-align:center}
+.stats b{display:block;font:700 32px/1 "Barlow Condensed",sans-serif;color:var(--acc)}.stats span{font-size:13px;color:var(--mut)}
+.trip-stat{background:var(--soft);border:1px solid var(--line);border-radius:12px;padding:12px 14px;margin-top:10px}
+.map{height:320px;border-radius:12px;margin-top:10px;border:1px solid var(--line);z-index:0}
+.faq{border-top:1px solid var(--line);padding:4px 0}.faq:first-of-type{border-top:0}
+.faq summary{cursor:pointer;font-weight:600;padding:10px 0;min-height:44px;list-style-position:outside}
+.faq p{margin:0 0 12px;color:var(--ink)}
+.jump{display:flex;gap:8px;overflow-x:auto;margin:0 0 14px;padding-bottom:2px}
+.jump a{flex:none;border:1px solid var(--line);background:var(--panel);border-radius:999px;padding:7px 14px;text-decoration:none;font-weight:600;font-size:14px}
+@media(max-width:520px){.stats b{font-size:26px}.tabs a{font-size:12px}.brand b{font-size:20px}.brand img{height:38px}}
+.toplinks .link{white-space:nowrap}.helpbtn{padding:5px 11px;font-size:14px;line-height:1.2}

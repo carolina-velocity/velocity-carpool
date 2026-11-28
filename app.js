@@ -23,21 +23,29 @@ async function geocode1(q) {
   try { const r = await fetch('https://nominatim.openstreetmap.org/search?format=json&limit=1&countrycodes=us&q=' + encodeURIComponent(q), { headers: { 'Accept-Language': 'en' } });
     const j = await r.json(); if (!j[0]) return null; return { lat: +(+j[0].lat).toFixed(2), lng: +(+j[0].lon).toFixed(2), latx: +j[0].lat, lngx: +j[0].lon }; } catch { return null; }
 }
+const roadMi = (a, b, c, d) => { if ([a, b, c, d].some(v => v == null || isNaN(v))) return null; const R = x => x * Math.PI / 180;
+  const h = Math.sin(R(c - a) / 2) ** 2 + Math.cos(R(a)) * Math.cos(R(c)) * Math.sin(R(d - b) / 2) ** 2; return 1.3 * 3958.8 * 2 * Math.asin(Math.sqrt(h)); };
 const PLAN = { pickup: 'Driver picks up at home', dropoff: 'We drop off at the driver’s home', meet: 'Meet at a spot' };
 const kidName = t => t?.player_first_name || t?.name || '';
+const DEF_NOTIFY = { remind_driver: true, remind_rider: true, remind_unfilled: true, when: 'evening', email_needed: false, app_requests: true, app_updates: true, app_chat: true };
 
 const $ = (s, r = document) => r.querySelector(s);
 const esc = v => String(v ?? '').replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 const app = $('#app');
-let me = null, fam = null, teams = [], isAdmin = false, chatSub = null;
+let me = null, fam = null, teams = [], isAdmin = false, isPro = false, chatSub = null, alertSub = null, cleanups = [];
+const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3500); }
 const fail = (e, fallback = 'Something went wrong. Try again.') => toast((e && e.message) || fallback);
 const dayName = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'short' });
+const dayLong = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { weekday: 'long', month: 'short', day: 'numeric' });
 const dateLabel = d => new Date(d + 'T12:00:00').toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
 const todayISO = () => { const d = new Date(); d.setMinutes(d.getMinutes() - d.getTimezoneOffset()); return d.toISOString().slice(0, 10); };
 const addDays = (iso, n) => { const d = new Date(iso + 'T12:00:00'); d.setDate(d.getDate() + n); return d.toISOString().slice(0, 10); };
 const teamName = id => (teams.find(t => t.id === id) || {}).name || id;
+const ago = ts => { const m = Math.round((Date.now() - new Date(ts)) / 60000); return m < 1 ? 'just now' : m < 60 ? m + ' min ago' : m < 1440 ? Math.round(m / 60) + ' hr ago' : new Date(ts).toLocaleDateString('en-US', { month: 'short', day: 'numeric' }); };
+const relDay = d => d === todayISO() ? 'Today' : d === addDays(todayISO(), 1) ? 'Tomorrow' : dayLong(d);
+const proTag = '<span class="tag pro">PRO</span>';
 
 // ---------------- boot & routing ----------------
 async function boot() {
@@ -50,34 +58,43 @@ async function boot() {
 }
 
 async function loadMe() {
-  const { data: f } = await sb.from('families').select('*').eq('id', me.id).maybeSingle();
-  fam = f || null;
+  const [{ data: f }, { data: a }, { data: st }] = await Promise.all([sb.from('families').select('*').eq('id', me.id).maybeSingle(), sb.rpc('admin_teams'), sb.from('app_settings').select('*').eq('key', 'pro').maybeSingle()]);
+  fam = f || null; isAdmin = !!(a && a.length); isPro = !!st?.value?.enabled;
   if (fam) { const { data: t } = await sb.from('my_teams').select('*'); teams = t || []; }
-  const { data: a } = await sb.rpc('admin_teams'); isAdmin = !!(a && a.length);
   $('#adminLink').hidden = !isAdmin;
+  if (fam && !alertSub) alertSub = sb.channel('alerts-' + me.id).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `family_id=eq.${me.id}` }, p => {
+    const n = p.new; if (n.kind === 'chat' && location.hash === '#carpools/' + n.ref) { markRead({ kind: 'chat', ref: n.ref }); return; }
+    toast(n.title); refreshBadge(); if (location.hash === '#alerts') renderAlerts(); }).subscribe();
 }
 
 async function route() {
   if (chatSub) { sb.removeChannel(chatSub); chatSub = null; }
+  cleanups.splice(0).forEach(f => { try { f(); } catch {} });
   if (!me) { $('#tabs').hidden = true; $('#adminLink').hidden = true; return renderLogin(); }
   await loadMe();
-  const [view, arg] = (location.hash.slice(1) || 'home').split('/');
+  const [view, arg, arg2] = (location.hash.slice(1) || 'home').split('/');
   app.onclick = null; app.onchange = null;
+  if (view === 'help') { $('#tabs').hidden = !fam || !teams.length; renderHelp(); return window.scrollTo(0, 0); }
   if (view === 'admin' && isAdmin) { $('#tabs').hidden = !fam || !teams.length; app.innerHTML = '<p class="loading">Loading…</p>'; return renderAdmin().catch(e => fail(e)); }
   if (!fam) { $('#tabs').hidden = true; return renderSetup(); }
   if (!teams.length && view !== 'admin') { $('#tabs').hidden = true; return renderJoin(true); }
   $('#tabs').hidden = false;
-  document.querySelectorAll('#tabs a').forEach(a => a.setAttribute('aria-current', a.dataset.tab === view ? 'page' : 'false'));
-  refreshDot();
+  const tab = { history: 'profile', join: 'profile', track: 'home', drive: 'home' }[view] || view;
+  document.querySelectorAll('#tabs a').forEach(a => a.setAttribute('aria-current', a.dataset.tab === tab ? 'page' : 'false'));
+  refreshDot(); refreshBadge();
   app.innerHTML = '<p class="loading">Loading…</p>';
   try {
     if (view === 'find') await renderFind();
     else if (view === 'carpools' && arg) await renderCarpool(arg);
     else if (view === 'carpools') await renderCarpools();
+    else if (view === 'alerts') await renderAlerts();
+    else if (view === 'history') await renderHistory();
+    else if (view === 'track') await renderTrack(arg, arg2);
+    else if (view === 'drive') await renderDrive(arg);
     else if (view === 'profile') renderProfile();
     else if (view === 'join') renderJoin(false);
     else await renderHome();
-  } catch (e) { app.innerHTML = `<div class="card"><p class="err">${esc(e.message || 'Could not load this page.')}</p></div>`; }
+  } catch (e) { app.innerHTML = `<div class="card"><p class="err">${esc(e.message || 'Could not load this page.')}</p><a class="btn" href="#home">Back to Home</a></div>`; }
   window.scrollTo(0, 0);
 }
 $('#adminLink').onclick = () => { location.hash = 'admin'; };
@@ -86,6 +103,17 @@ async function refreshDot() {
   const { data } = await sb.from('connections').select('id').eq('to_family', me.id).eq('status', 'pending');
   $('#findDot').hidden = !(data && data.length);
 }
+async function refreshBadge() {
+  const { data } = await sb.from('notifications').select('id').is('read_at', null);
+  const n = (data || []).length, b = $('#alertBadge'); b.hidden = !n; b.textContent = n > 9 ? '9+' : n;
+  $('#alertsTab').setAttribute('aria-label', n ? `Alerts, ${n} new` : 'Alerts');
+}
+async function markRead(by) {
+  let q = sb.from('notifications').update({ read_at: new Date().toISOString() }).is('read_at', null);
+  if (by?.kind) q = q.eq('kind', by.kind); if (by?.ref) q = q.eq('ref', by.ref); if (by?.id) q = q.eq('id', by.id);
+  await q; refreshBadge();
+}
+const proLocked = (what, why) => { app.innerHTML = `<section class="card">${proTag}<h2 style="margin-top:6px">${esc(what)}</h2><p class="sub">${esc(why || '')} This is part of Velocity Carpool Pro. Ask your club to turn Pro on for your families.</p><a class="btn" href="#home">Back to Home</a></section>`; };
 
 // ---------------- sign in ----------------
 function renderLogin() {
@@ -94,10 +122,12 @@ function renderLogin() {
   <section class="card"><h2>Sign in</h2><p class="sub">Enter your email and we’ll send you a sign-in link. No password needed.</p>
   <form id="f"><label for="em">Email</label><input type="email" id="em" autocomplete="email" required placeholder="you@example.com">
   <div class="actions"><button class="btn pri wide" id="go">Email me a sign-in link</button></div><p class="err" id="err" hidden></p></form></section>
-  <section class="card"><h3>How it works</h3><ol class="sub" style="margin:8px 0 0;padding-left:20px">
-  <li>Sign in with your email and set up your family.</li><li>Join your player’s team with the code from your coach.</li>
-  <li>Find families near you on the same team, ask to carpool, and share the driving.</li></ol>
-  <p class="sub">Only families on your team can see your family name, town and ride needs. Your email and phone are shared only with families you agree to carpool with.</p></section>`;
+  <section class="card"><h3>How it works</h3><div class="how">
+   <div><b>1</b><span>Sign in with your email and set up your family. Takes about 2 minutes.</span></div>
+   <div><b>2</b><span>Join your player’s team with the code from your coach or club.</span></div>
+   <div><b>3</b><span>Ask for a ride, offer your open seats, or set up a regular carpool with families near you.</span></div></div>
+  <p class="sub" style="margin-top:12px">Only families on your team can see you in the app, and they never see your address. Your address and phone go only to families you choose to ride with.</p>
+  <a class="btn" href="#help">Questions? Read the help</a></section>`;
   $('#f').onsubmit = async e => {
     e.preventDefault(); const b = $('#go'); b.disabled = true;
     const { error } = await sb.auth.signInWithOtp({ email: $('#em').value.trim(), options: { emailRedirectTo: location.origin + location.pathname } });
@@ -114,16 +144,17 @@ function familyForm(f = {}) {
   <label for="fn">Family name</label><input type="text" id="fn" maxlength="40" required placeholder="e.g. Rivera family" value="${esc(f.family_name)}">
   <div class="row2"><div><label for="tw">Town</label><select id="tw" required><option value="">Choose…</option>${TOWNS.map(t => `<option ${t === f.town ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
   <div><label for="zp">ZIP code</label><input type="text" id="zp" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" placeholder="27539" value="${esc(f.zip)}"></div></div>
-  <label for="sa">Home address <small style="font-weight:400">(only shown to families in your carpools. Other families just see about how many miles away you are. We look it up on OpenStreetMap to estimate distances)</small></label><input type="text" id="sa" maxlength="80" autocomplete="street-address" placeholder="Street address" value="${esc(f.street)}">
+  <label for="sa">Home address</label><p class="hint">Only shared with families you ride with. Everyone else just sees about how many miles away you are.</p><input type="text" id="sa" maxlength="80" autocomplete="street-address" placeholder="Street address" value="${esc(f.street)}">
   <label for="ci">City</label><input type="text" id="ci" maxlength="40" autocomplete="address-level2" placeholder="e.g. Apex" value="${esc(f.city)}">
-  <label id="ml">We can…</label><div class="seg" role="group" aria-labelledby="ml" id="mode">
+  <label id="ml">Usually, we…</label><div class="seg" role="group" aria-labelledby="ml" id="mode">
    <button type="button" data-m="need" aria-pressed="${!f.id || (f.needs_ride && !f.can_drive)}">Need rides</button>
-   <button type="button" data-m="drive" aria-pressed="${!!(f.can_drive && !f.needs_ride)}">Drive</button>
+   <button type="button" data-m="drive" aria-pressed="${!!(f.can_drive && !f.needs_ride)}">Can drive</button>
    <button type="button" data-m="both" aria-pressed="${!!(f.can_drive && f.needs_ride)}">Take turns</button></div>
+  <p class="hint" style="margin-top:6px">Whatever you pick, you can still ask for a ride or offer seats for any single practice. <b>Take turns</b> means you drive sometimes and ride sometimes.</p>
   <div id="seatw"><div class="row2"><div><label for="st">Spare seats</label><input type="number" id="st" min="1" max="7" value="${esc(f.seats || 2)}"></div>
-   <div><label for="md">How far out of your way will you go to pick up?</label><select id="md">${[5, 10, 15, 20, 30].map(m => `<option value="${m}" ${(f.max_detour_min || 15) === m ? 'selected' : ''}>Up to ${m} min</option>`).join('')}</select></div></div></div>
-  <label id="nl">Nights you need help</label><div class="chips" role="group" aria-labelledby="nl" id="nights">${NIGHTS.map(n => `<button type="button" class="chip" data-n="${n}" aria-pressed="${nights.has(n)}">${n}</button>`).join('')}</div>
-  <label for="ph">Mobile number <small style="font-weight:400">(optional, only shared with families you carpool with)</small></label><input type="tel" id="ph" autocomplete="tel" maxlength="20" value="${esc(f.phone)}">
+   <div><label for="md">How far out of your way will you go?</label><select id="md">${[5, 10, 15, 20, 30].map(m => `<option value="${m}" ${(f.max_detour_min || 15) === m ? 'selected' : ''}>Up to ${m} min</option>`).join('')}</select></div></div></div>
+  <label id="nl">Nights you’d like to carpool</label><div class="chips" role="group" aria-labelledby="nl" id="nights">${NIGHTS.map(n => `<button type="button" class="chip" data-n="${n}" aria-pressed="${nights.has(n)}">${n}</button>`).join('')}</div>
+  <label for="ph">Mobile number <small style="font-weight:400">(optional, only shared with families you ride with)</small></label><input type="tel" id="ph" autocomplete="tel" maxlength="20" value="${esc(f.phone)}">
   <label for="nt">Note for other families <small style="font-weight:400">(optional)</small></label><textarea id="nt" maxlength="160" placeholder="e.g. We leave Holly Springs at 4:45; can drive Thursdays">${esc(f.note)}</textarea>
   <label class="check"><input type="checkbox" id="ag" ${f.agreed_at ? 'checked' : ''} required> I understand rides are arranged between families. Carolina Velocity provides this app only and does not arrange, screen or insure drivers.</label>
   <div class="actions"><button class="btn pri" id="sv">${f.id ? 'Save changes' : 'Continue'}</button></div><p class="err" id="err" hidden></p></form>`;
@@ -157,38 +188,40 @@ function wireFamilyForm(done) {
   };
 }
 function renderSetup() {
-  app.innerHTML = `<section class="hero"><h1>Welcome!</h1><p>Set up your family once. Only families on your player’s team will see your family name, town and ride needs.</p></section><section class="card">${familyForm({})}</section>`;
+  app.innerHTML = `<section class="hero"><h1>Welcome to Velocity Carpool!</h1><p>Step 1 of 2: tell us about your family. Step 2: join your player’s team.</p></section><section class="card">${familyForm({})}</section>`;
   wireFamilyForm(() => { location.hash = 'join'; route(); });
 }
 
 // ---------------- join a team ----------------
 function renderJoin(first) {
-  app.innerHTML = `<section class="${first ? 'hero' : 'card'}"><h1>${first ? 'Join your team' : 'Join another team'}</h1><p class="${first ? '' : 'sub'}">Ask your coach for your team’s 6-letter carpool code. It keeps the app to Velocity families only.</p></section>
+  app.innerHTML = `<section class="${first ? 'hero' : 'card'}"><h1>${first ? 'Step 2: join your team' : 'Join another team'}</h1><p class="${first ? '' : 'sub'}">Enter your team’s 6-character carpool code from your coach or the club email. It keeps the app to Velocity families only. Players on more than one team? Join each team.</p></section>
   <section class="card"><form id="jf"><label for="cd">Team code</label><input type="text" id="cd" required maxlength="10" autocapitalize="characters" placeholder="e.g. 7F3A9C" style="text-transform:uppercase;letter-spacing:.12em">
-  <label for="pl">Player’s first name <small style="font-weight:400">(optional, only shown to your carpools)</small></label><input type="text" id="pl" maxlength="30">
+  <label for="pl">Player’s first name <small style="font-weight:400">(optional, only shown to families you ride with)</small></label><input type="text" id="pl" maxlength="30">
   <div class="actions"><button class="btn pri" id="jb">Join team</button>${first ? '' : '<a class="btn" href="#profile">Cancel</a>'}</div><p class="err" id="err" hidden></p></form></section>`;
   $('#jf').onsubmit = async e => {
     e.preventDefault(); $('#jb').disabled = true;
     const { data, error } = await sb.rpc('join_team', { code: $('#cd').value.trim(), player: $('#pl').value.trim() });
     $('#jb').disabled = false;
-    if (error) { $('#err').hidden = false; $('#err').textContent = error.message; return; }
-    toast(`You joined ${data?.[0]?.team_name || 'the team'}`); location.hash = 'find'; route();
+    if (error) { $('#err').hidden = false; $('#err').textContent = /code|found|invalid/i.test(error.message) ? 'That code didn’t work. Check it with your coach (it’s 6 letters and numbers).' : error.message; return; }
+    toast(`You joined ${data?.[0]?.team_name || 'the team'}`); location.hash = 'home'; route();
   };
 }
 
-// ---------------- home: my week (siblings at the same park on the same day are one trip) ----------------
+// ---------------- home ----------------
 async function renderHome() {
   const from = todayISO(), to = addDays(from, 13);
-  const [{ data: sess }, { data: cps }, { data: plus }, { data: reqs }, { data: dir }] = await Promise.all([
+  const [{ data: sess }, { data: cps }, { data: plus }, { data: reqs }, { data: dir }, { data: offers }, { data: live }] = await Promise.all([
     sb.from('sessions').select('*').in('team_id', teams.map(t => t.id)).gte('starts_on', from).lte('starts_on', to).order('starts_on').order('time_label'),
     sb.from('carpools').select('id,name,team_id'), sb.from('carpool_riders').select('*').eq('family_id', me.id),
-    sb.from('ride_requests').select('*'), sb.rpc('family_directory')]);
+    sb.from('ride_requests').select('*'), sb.rpc('family_directory'), sb.from('ride_offers').select('*'),
+    isPro ? sb.from('trip_locations').select('session_id,driver,updated_at') : Promise.resolve({ data: [] })]);
   await loadParks();
   const cpIds = (cps || []).map(c => c.id);
   const [{ data: rides }, { data: cpSess }] = cpIds.length ? await Promise.all([sb.from('rides').select('carpool_id,session_id,driver').in('carpool_id', cpIds),
     sb.from('sessions').select('id,team_id,starts_on,field').in('team_id', [...new Set((cps || []).map(c => c.team_id))]).gte('starts_on', from).lte('starts_on', to)]) : [{ data: [] }, { data: [] }];
   const people = {}; for (const c of cps || []) { const { data } = await sb.rpc('carpool_people', { cp: c.id }); for (const p of data || []) people[p.family_id] = p.family_name; }
   const dirBy = {}; for (const f of dir || []) dirBy[f.family_id] = f;
+  const nm = id => people[id] || dirBy[id]?.family_name || 'A Velocity family';
   const sessBy = Object.fromEntries((sess || []).map(s => [s.id, s]));
   const cover = s => {
     for (const c of (cps || []).filter(c => c.team_id === s.team_id)) { const r = (rides || []).find(x => x.carpool_id === c.id && x.session_id === s.id); return { c, r }; }
@@ -197,45 +230,89 @@ async function renderHome() {
       if (m) return { c, r: (rides || []).find(x => x.carpool_id === c.id && x.session_id === m.id), plus: true }; }
     return null; };
   const trips = []; for (const s of sess || []) { const k = s.starts_on + '|' + parkOf(s.field); let t = trips.find(x => x.k === k); if (!t) trips.push(t = { k, day: s.starts_on, list: [] }); t.list.push(s); }
-  const myReq = t => (reqs || []).find(q => q.family_id === me.id && t.list.some(s => s.id === q.session_id));
-  const myDrives = (rides || []).filter(r => r.driver === me.id).length + (reqs || []).filter(q => q.driver === me.id).length;
-  const rows = trips.map(t => {
-    const covers = t.list.map(cover), d = covers.find(x => x?.r?.driver), any = covers.find(Boolean), q = myReq(t);
-    let who;
-    if (d) who = d.r.driver === me.id ? '<span class="ok">You drive</span>' : `<span class="meta">${esc(people[d.r.driver] || 'Carpool')} drives</span>`;
-    else if (q && q.status === 'taken') who = `<span class="ok">${esc(dirBy[q.driver]?.family_name || 'A family')} is driving</span><br><button class="btn sm" data-rc="${q.id}">Contact</button>`;
-    else if (q) who = `<span class="meta">Ride requested · waiting</span><br><button class="btn sm" data-unreq="${q.id}">Cancel</button>`;
-    else who = `${any ? `<a class="btn sm" href="#carpools/${any.c.id}">Pick driver</a> ` : ''}<button class="btn sm pri" data-req="${t.list[0].id}" data-n="${t.list.length}" data-note="${esc(t.list.map(s => `${kidName(teams.find(x => x.id === s.team_id))} ${s.time_label}`).join(', '))}">Need a ride</button>`;
-    return `<div class="sess"><div class="when">${dayName(t.day)} ${dateLabel(t.day).split(' ')[1]}<small>${esc(t.list[0].time_label.split('–')[0])}${t.list.length > 1 ? ' + ' + (t.list.length - 1) : ''}</small></div>
-    <div>${t.list.map(s => { const tm = teams.find(x => x.id === s.team_id); return `<div><b>${esc(kidName(tm))}</b>${tm?.player_first_name ? ` <span class="meta">${esc(tm.name)}</span>` : ''}<div class="meta">${esc(s.kind)} · ${esc(s.time_label)} · ${esc(s.field)}</div></div>`; }).join('')}
-    ${t.list.length > 1 ? '<span class="tag offer">One trip</span>' : ''}<div id="rc-${q?.id || ''}"></div></div><div>${who}</div></div>`;
-  }).join('');
-  // rides other families on my teams need (next 2 weeks), and rides I'm giving
+  trips.sort((x, y) => x.day < y.day ? -1 : x.day > y.day ? 1 : 0);
+  const seatsLeft = o => o.seats - (reqs || []).filter(q => q.session_id === o.session_id && q.driver === o.family_id && q.status === 'taken').reduce((n, q) => n + q.riders, 0);
+  const inTrip = (t, sid) => t.list.some(s => s.id === sid);
+  const isLive = (sid, drv) => (live || []).find(l => l.session_id === sid && l.driver === drv);
+  const info = t => {
+    const covers = t.list.map(cover), d = covers.find(x => x?.r?.driver), any = covers.find(Boolean);
+    const q = (reqs || []).find(x => x.family_id === me.id && inTrip(t, x.session_id));
+    const mine = (offers || []).find(o => o.family_id === me.id && inTrip(t, o.session_id));
+    const giving = (reqs || []).filter(x => x.driver === me.id && x.status === 'taken' && inTrip(t, x.session_id));
+    const today = t.day === todayISO();
+    const startBtn = sid => isPro && today ? (isLive(sid, me.id) ? `<a class="btn sm pri" href="#drive/${sid}">Sharing location · open</a>` : `<a class="btn sm pri" href="#drive/${sid}">Start trip</a>`) : '';
+    const trackBtn = (sid, drv) => isPro && isLive(sid, drv) ? `<a class="btn sm pri" href="#track/${sid}/${drv}">See where they are</a>` : '';
+    if (mine) { const used = mine.seats - seatsLeft(mine); return { cls: 'drive', text: `You’re driving · ${used} of ${mine.seats} open seat${mine.seats > 1 ? 's' : ''} taken`, acts: startBtn(mine.session_id) + (used ? '' : `<button class="btn sm" data-unoffer="${mine.id}">Cancel offer</button>`) }; }
+    if (d && d.r.driver === me.id) return { cls: 'drive', text: `You’re driving for ${esc(d.c.name)}`, acts: startBtn(d.r.session_id) };
+    if (d) return { cls: 'ok', text: `${esc(nm(d.r.driver))} is driving (${esc(d.c.name)})`, acts: trackBtn(d.r.session_id, d.r.driver) };
+    if (q?.status === 'taken') return { cls: 'ok', text: `${esc(nm(q.driver))} is driving your player${q.riders > 1 ? 's' : ''}`, acts: trackBtn(q.session_id, q.driver) + `<button class="btn sm" data-rc="${q.id}">Driver’s contact</button>` };
+    if (q) return { cls: 'wait', text: 'Ride requested · waiting for a driver', acts: `<button class="btn sm" data-unreq="${q.id}">Cancel request</button>` };
+    if (giving.length) return { cls: 'drive', text: `You’re driving ${giving.map(x => esc(nm(x.family_id))).join(', ')}`, acts: startBtn(giving[0].session_id) };
+    return { cls: 'none', text: any ? 'Your carpool hasn’t picked a driver' : 'No carpool for this one. Driving yourself? Nothing to do.',
+      acts: `${any ? `<a class="btn sm" href="#carpools/${any.c.id}">Pick a driver</a>` : ''}<button class="btn sm pri" data-req="${t.list[0].id}" data-n="${t.list.length}" data-note="${esc(t.list.map(s => `${kidName(teams.find(x => x.id === s.team_id))} ${s.time_label}`).join(', '))}">Need a ride</button><button class="btn sm" data-offer="${t.list[0].id}">Offer seats</button>` };
+  };
+  const kidsLine = t => t.list.map(s => { const tm = teams.find(x => x.id === s.team_id); return `<div><b>${esc(kidName(tm))}</b>${tm?.player_first_name ? ` <span class="meta">${esc(tm.name)}</span>` : ''}<div class="meta">${esc(s.kind)} · ${esc(s.time_label)} · ${esc(s.field)}</div></div>`; }).join('');
+  const slot = (t, i) => `<div class="slot" data-slot><p class="status ${i.cls}">${i.text}</p><div class="actions" style="margin-top:6px">${i.acts}</div><div class="rcbox"></div></div>`;
+  const rows = trips.map(t => { const i = info(t);
+    return `<div class="sess"><div class="when">${dayName(t.day)} ${dateLabel(t.day).split(' ')[1]}<small>${esc(t.list[0].time_label.split('–')[0])}</small></div>
+    <div>${kidsLine(t)}${t.list.length > 1 ? '<span class="tag offer">One trip for both</span>' : ''}${slot(t, i)}</div></div>`; }).join('');
+  const next = trips[0];
+  // the other families' asks and offers
   const open = (reqs || []).filter(q => q.status === 'open' && q.family_id !== me.id && sessBy[q.session_id]);
-  const giving = (reqs || []).filter(q => q.driver === me.id && sessBy[q.session_id]);
+  const giving = (reqs || []).filter(q => q.driver === me.id && q.status === 'taken' && sessBy[q.session_id]);
+  const myOffers = (offers || []).filter(o => o.family_id === me.id && sessBy[o.session_id]);
+  const seats = (offers || []).filter(o => o.family_id !== me.id && sessBy[o.session_id] && seatsLeft(o) > 0 && !(reqs || []).some(q => q.family_id === me.id && q.session_id === o.session_id && q.status === 'taken'));
+  const whenLine = s => `${relDay(s.starts_on)} · ${esc(s.time_label)} · ${esc(s.field)} · ${esc(teamName(s.team_id))}`;
+  const away = id => { const f = dirBy[id] || {}; return `${f.town ? ' · ' + esc(f.town) : ''}${f.miles_apart != null ? ' · about ' + esc(f.miles_apart) + ' mi from you' : ''}`; };
   const reqCard = (q, act) => { const s = sessBy[q.session_id], f = dirBy[q.family_id] || {};
-    return `<div class="item"><div><h3>${esc(f.family_name || 'A Velocity family')}</h3><div class="meta">${dayName(s.starts_on)} ${esc(dateLabel(s.starts_on))} · ${esc(s.time_label)} · ${esc(s.field)} · ${esc(teamName(s.team_id))}</div>
-     <div class="meta">${q.riders} player${q.riders > 1 ? 's' : ''}${f.town ? ' · ' + esc(f.town) : ''}${f.miles_apart != null ? ' · about ' + esc(f.miles_apart) + ' mi from you' : ''}${f.i_drive_extra_min != null ? ' · adds about ' + esc(f.i_drive_extra_min) + ' min' : ''}</div>
-     ${q.note ? `<div class="meta">“${esc(q.note)}”</div>` : ''}<div id="rc-${q.id}"></div></div><div>${act}</div></div>`; };
-  app.innerHTML = `<section class="hero"><h1>Hi, ${esc(fam.family_name)}</h1><p>${teams.map(t => esc(t.player_first_name ? t.player_first_name + ' · ' + t.name : t.name)).join('<br>')}${myDrives ? `<br>You’re driving ${myDrives} time${myDrives > 1 ? 's' : ''} in the next 2 weeks` : ''}</p></section>
-  ${giving.length ? `<section class="card"><h2>Rides you’re giving</h2><div class="list">${giving.map(q => reqCard(q, `<div class="actions" style="margin:0"><button class="btn sm pri" data-rc="${q.id}">Pickup details</button><button class="btn sm" data-release="${q.id}">Can’t make it</button></div>`)).join('')}</div></section>` : ''}
-  <section class="card"><h2>Next two weeks</h2><p class="sub">Practices and games for all your players. Siblings at the same park on the same day show as one trip. Need a ride for just one practice? Tap <b>Need a ride</b> and drivers on the team will see it.</p>${rows || '<p class="empty">No practices posted for the next two weeks yet.</p>'}</section>
-  ${open.length ? `<section class="card"><h2>Rides needed on your team${teams.length > 1 ? 's' : ''}</h2><p class="sub">${fam.can_drive ? 'Tap <b>I can drive</b> to take one. You’ll both see each other’s contact details and the pickup address.' : 'Families who drive can take these. Set your family to Drive or Take turns on the Family tab to help.'}</p>
-   <div class="list">${open.sort((a, b) => (dirBy[a.family_id]?.miles_apart ?? 99) - (dirBy[b.family_id]?.miles_apart ?? 99)).map(q => reqCard(q, fam.can_drive ? `<button class="btn sm pri" data-take="${q.id}">I can drive</button>` : '')).join('')}</div></section>` : ''}
-  ${(cps || []).length ? '' : '<section class="card"><h3>Start a regular carpool</h3><p class="sub">For the same nights every week, find families near you and make a carpool to share the driving.</p><a class="btn pri" href="#find">Find families</a></section>'}`;
+    return `<div class="item" data-slot><div><h3>${esc(f.family_name || 'A Velocity family')}</h3><div class="meta">${whenLine(s)}</div>
+     <div class="meta">${q.riders} player${q.riders > 1 ? 's' : ''}${away(q.family_id)}${f.i_drive_extra_min != null ? ' · adds about ' + esc(f.i_drive_extra_min) + ' min to your drive' : ''}</div>
+     ${q.note ? `<div class="meta">“${esc(q.note)}”</div>` : ''}<div class="rcbox"></div></div><div class="actions" style="margin:0">${act}</div></div>`; };
+  const kidsAt = s => trips.find(t => inTrip(t, s.id))?.list.length || 1;
+  // getting started
+  const didSomething = (cps || []).length || (reqs || []).some(q => q.family_id === me.id || q.driver === me.id) || (offers || []).some(o => o.family_id === me.id);
+  const steps = [[true, 'Set up your family and join your team'], [!!fam.street, 'Add your home address so you can see who lives near you', '#profile'], [!!fam.phone, 'Add a mobile number so drivers can reach you', '#profile'], [!!didSomething, 'Ask for a ride, offer seats, or start a carpool', '#help']];
+  const showStart = !steps.every(s => s[0]) && store.get('vc-start-hide') !== '1';
+  app.innerHTML = `<section class="hero"><h1>Hi, ${esc(fam.family_name)}</h1><p>${teams.map(t => esc(t.player_first_name ? t.player_first_name + ' · ' + t.name : t.name)).join('<br>')}</p></section>
+  ${showStart ? `<section class="card start"><div class="row-between"><h2>Getting started</h2><button class="link" id="hideStart">Hide</button></div>
+    <div class="how"><div><b>🙋</b><span><b>Need a ride once?</b> Find the practice below and tap <b>Need a ride</b>. Families on your team get an alert.</span></div>
+    <div><b>🚗</b><span><b>Driving anyway?</b> Tap <b>Offer seats</b> and teammates can ride along.</span></div>
+    <div><b>🔁</b><span><b>Same nights every week?</b> Use <b>Find</b> to meet families near you, then start a carpool and take turns.</span></div></div>
+    <ul class="steps">${steps.map(([ok, txt, href]) => `<li class="${ok ? 'done' : ''}">${ok ? '✓' : '○'} ${href && !ok ? `<a href="${href}">${esc(txt)}</a>` : esc(txt)}</li>`).join('')}</ul></section>` : ''}
+  ${next ? `<section class="card next"><div class="kicker">Next up</div><h2>${relDay(next.day)}</h2><div style="margin-top:6px">${kidsLine(next)}</div>${slot(next, info(next))}</section>` : ''}
+  ${giving.length || myOffers.length ? `<section class="card"><h2>Rides you’re giving</h2><div class="list">
+    ${giving.map(q => reqCard(q, `<button class="btn sm pri" data-rc="${q.id}">Pickup details</button><button class="btn sm" data-release="${q.id}">Can’t make it</button>`)).join('')}
+    ${myOffers.filter(o => seatsLeft(o) > 0).map(o => { const s = sessBy[o.session_id]; return `<div class="item"><div><h3>Your open seats</h3><div class="meta">${whenLine(s)}</div><div class="meta">${seatsLeft(o)} of ${o.seats} still open. Teammates can claim them.</div></div><div class="actions" style="margin:0">${o.seats === seatsLeft(o) ? `<button class="btn sm" data-unoffer="${o.id}">Cancel offer</button>` : ''}</div></div>`; }).join('')}</div></section>` : ''}
+  ${seats.length ? `<section class="card"><h2>Open seats on your team</h2><p class="sub">These families are driving anyway and have room. Tap <b>Ride along</b> to take a seat.</p><div class="list">
+    ${seats.map(o => { const s = sessBy[o.session_id]; return `<div class="item"><div><h3>${esc(nm(o.family_id))}</h3><div class="meta">${whenLine(s)}</div><div class="meta">${seatsLeft(o)} seat${seatsLeft(o) > 1 ? 's' : ''} left${away(o.family_id)}</div>${o.note ? `<div class="meta">“${esc(o.note)}”</div>` : ''}</div><button class="btn sm pri" data-claim="${o.id}" data-n="${Math.min(kidsAt(s), seatsLeft(o))}">Ride along</button></div>`; }).join('')}</div></section>` : ''}
+  ${open.length ? `<section class="card"><h2>Teammates who need a ride</h2><p class="sub">Closest families first. Tap <b>I can drive</b> and you’ll both get each other’s contact details and the pickup address.</p>
+   <div class="list">${open.sort((a, b) => (dirBy[a.family_id]?.miles_apart ?? 99) - (dirBy[b.family_id]?.miles_apart ?? 99)).map(q => reqCard(q, `<button class="btn sm pri" data-take="${q.id}">I can drive</button>`)).join('')}</div></section>` : ''}
+  <section class="card"><h2>Your next two weeks</h2><p class="sub">Every practice and game for your players. Siblings at the same park on the same day show as one trip.</p>${rows || '<p class="empty">No practices posted for the next two weeks yet. Your club adds them here.</p>'}</section>
+  ${(cps || []).length ? '' : '<section class="card"><h3>Start a regular carpool</h3><p class="sub">Driving the same nights every week? Find families near you on your team and take turns.</p><a class="btn pri" href="#find">Find families near me</a></section>'}
+  <section class="card"><div class="row-between"><div><h3>Ride history ${isPro ? proTag : ''}</h3><p class="sub" style="margin:2px 0 0">Every drive you gave and ride you got this season.</p></div><a class="btn sm" href="#history">Open</a></div></section>`;
+  $('#hideStart') && ($('#hideStart').onclick = () => { store.set('vc-start-hide', '1'); $('.start').remove(); });
   app.onclick = async e => {
-    const b = e.target.closest('[data-req],[data-unreq],[data-take],[data-release],[data-rc]'); if (!b) return; b.disabled = true;
+    const b = e.target.closest('[data-req],[data-unreq],[data-take],[data-release],[data-rc],[data-offer],[data-postoffer],[data-unoffer],[data-claim],[data-cancelofr]'); if (!b) return;
+    if (b.dataset.cancelofr) return renderHome();
+    if (b.dataset.offer) { const box = b.closest('.actions'); box.innerHTML = `<label class="inline" for="os-${b.dataset.offer}">Open seats</label><select id="os-${b.dataset.offer}" style="width:auto">${[1, 2, 3, 4, 5, 6].map(n => `<option ${n === Math.max(1, fam.seats || 2) ? 'selected' : ''}>${n}</option>`).join('')}</select><button class="btn sm pri" data-postoffer="${b.dataset.offer}">Post</button><button class="btn sm" data-cancelofr="1">Cancel</button>`; return; }
+    b.disabled = true;
+    if (b.dataset.postoffer) { const s = sessBy[+b.dataset.postoffer];
+      const { error } = await sb.from('ride_offers').insert({ session_id: s.id, family_id: me.id, team_id: s.team_id, seats: +$('#os-' + s.id).value });
+      if (error) { b.disabled = false; return fail(error); } toast('Seats posted. Your team gets an alert.'); return renderHome(); }
+    if (b.dataset.unoffer) { const { error } = await sb.from('ride_offers').delete().eq('id', b.dataset.unoffer); if (error) { b.disabled = false; return fail(error); } toast('Offer cancelled'); return renderHome(); }
+    if (b.dataset.claim) { const { error } = await sb.rpc('claim_offer', { offer: b.dataset.claim, players: +b.dataset.n || 1 }); if (error) { b.disabled = false; return fail(error); } toast('You’re riding along! The driver’s contact is on that practice.'); return renderHome(); }
     if (b.dataset.req) { const s = sessBy[+b.dataset.req];
       const { error } = await sb.from('ride_requests').insert({ session_id: s.id, family_id: me.id, team_id: s.team_id, riders: +b.dataset.n || 1, note: b.dataset.n > 1 ? b.dataset.note : null });
-      if (error) { b.disabled = false; return fail(error); } toast('Ride requested. Drivers on the team will see it.'); return renderHome(); }
+      if (error) { b.disabled = false; return fail(error); } toast('Ride requested. Families on your team got an alert.'); return renderHome(); }
     if (b.dataset.unreq) { const { error } = await sb.from('ride_requests').delete().eq('id', b.dataset.unreq); if (error) return fail(error); toast('Request cancelled'); return renderHome(); }
-    if (b.dataset.take) { const { error } = await sb.rpc('take_ride_request', { req: b.dataset.take }); if (error) { b.disabled = false; return fail(error); } toast('Thanks! You’re driving. Pickup details are at the top.'); return renderHome(); }
+    if (b.dataset.take) { const { error } = await sb.rpc('take_ride_request', { req: b.dataset.take }); if (error) { b.disabled = false; return fail(error); } toast('Thank you! You’re driving. Pickup details are under Rides you’re giving.'); return renderHome(); }
     if (b.dataset.release) { if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.disabled = false; b.textContent = 'Tap again to give it back'; return; }
-      const { error } = await sb.rpc('release_ride_request', { req: b.dataset.release }); if (error) return fail(error); toast('The ride is open again for other drivers'); return renderHome(); }
+      const { error } = await sb.rpc('release_ride_request', { req: b.dataset.release }); if (error) return fail(error); toast('The ride is open again and the family was told'); return renderHome(); }
     if (b.dataset.rc) { const { data, error } = await sb.rpc('ride_request_contact', { req: b.dataset.rc }); if (error || !data?.length) { b.disabled = false; return fail(error, 'Details not available'); }
       const c = data[0], q = (reqs || []).find(x => x.id === b.dataset.rc), s = sessBy[q.session_id], addr = c.street ? `${c.street}, ${c.city || ''}, NC ${c.zip || ''}` : '';
-      const route = c.role === 'rider' && addr && fam.street ? `<br><a href="${mapsDir(addrOf(fam), placeOfP(s.field), [addr])}" target="_blank" rel="noopener">Route: your home → pickup → field</a>` : '';
-      $('#rc-' + q.id).innerHTML = `<div class="contact"><b>${esc(c.family_name)}</b> (${c.role === 'driver' ? 'driving' : 'pickup'})<br>${esc(c.email)}${c.phone ? '<br>' + esc(c.phone) : ''}${addr ? '<br>' + esc(addr) : ''}${route}</div>`; b.remove(); }
+      const rt = c.role === 'rider' && addr && fam.street ? `<br><a href="${mapsDir(addrOf(fam), placeOfP(s.field), [addr])}" target="_blank" rel="noopener">Route: your home → pickup → field</a>` : '';
+      const tel = c.phone ? `<br><a href="tel:${esc(c.phone.replace(/[^0-9+]/g, ''))}">${esc(c.phone)}</a> · <a href="sms:${esc(c.phone.replace(/[^0-9+]/g, ''))}">Text</a>` : '';
+      b.closest('[data-slot]').querySelector('.rcbox').innerHTML = `<div class="contact"><b>${esc(c.family_name)}</b> (${c.role === 'driver' ? 'driving' : 'pickup'})<br><a href="mailto:${esc(c.email)}">${esc(c.email)}</a>${tel}${addr ? '<br>' + esc(addr) : ''}${rt}</div>`; b.remove(); }
   };
 }
 
@@ -258,7 +335,7 @@ async function renderFind() {
   const tags = f => `${f.can_drive ? `<span class="tag offer">${f.needs_ride ? 'Takes turns' : 'Can drive'}${f.seats ? ' · ' + f.seats + ' seat' + (f.seats > 1 ? 's' : '') : ''}</span>` : ''}${f.needs_ride ? '<span class="tag need">Needs rides</span>' : ''}`;
   app.innerHTML = `
   ${incoming.length ? `<section class="card"><h2>Carpool requests</h2><div class="list">${incoming.map(c => { const f = names[c.from_family] || {}; return `<div class="item"><div><h3>${esc(f.family_name || 'A Velocity family')}</h3><div class="meta">${esc(teamName(c.team_id))} · ${esc(f.town || '')}</div>${c.message ? `<div class="meta">“${esc(c.message)}”</div>` : ''}${f.family_id ? dist(f) : ''}<div>${tags(f)}</div></div><div class="actions" style="margin:0"><button class="btn sm pri" data-yes="${c.id}">Accept</button><button class="btn sm" data-no="${c.id}">Decline</button></div></div>`; }).join('')}</div></section>` : ''}
-  <section class="card"><h2>Families on your team</h2><p class="sub">Families on the way to practice come first, then the closest. Distances are estimates; nobody sees your address here. Contact details appear once both families agree.</p>
+  <section class="card"><h2>Find families near you</h2><p class="sub">Families on your way to practice come first, then the closest. Nobody sees your address here. Tap <b>Ask to carpool</b>; once they say yes you’ll both see each other’s contact details.</p>
   ${teams.length > 1 ? `<label for="tm">Team</label><select id="tm">${teams.map(t => `<option value="${esc(t.id)}" ${t.id === sel ? 'selected' : ''}>${esc(t.name)}</option>`).join('')}</select>` : `<p><b>${esc(teams[0].name)}</b></p>`}
   <div class="list" id="fl" style="margin-top:12px">${fams.length ? fams.map(f => {
     const c = conn(f.family_id);
@@ -286,7 +363,7 @@ async function renderFind() {
 async function renderCarpools() {
   const { data: cps } = await sb.from('carpools').select('*').order('created_at');
   app.innerHTML = `<section class="card"><h2>Your carpools</h2><p class="sub">A carpool is a small group of families who share the driving for one team.</p>
-  <div class="list">${(cps || []).map(c => `<a class="item" href="#carpools/${c.id}" style="text-decoration:none;color:inherit"><div><h3>${esc(c.name)}</h3><div class="meta">${esc(teamName(c.team_id))}</div></div><span class="btn sm">Open</span></a>`).join('') || '<p class="empty">No carpools yet.</p>'}</div></section>
+  <div class="list">${(cps || []).map(c => `<a class="item" href="#carpools/${c.id}" style="text-decoration:none;color:inherit"><div><h3>${esc(c.name)}</h3><div class="meta">${esc(teamName(c.team_id))}</div></div><span class="btn sm">Open</span></a>`).join('') || '<div class="how"><div><b>1</b><span>On <a href="#find">Find</a>, tap <b>Ask to carpool</b> on families near you.</span></div><div><b>2</b><span>When they say yes, create a carpool below and add them.</span></div><div><b>3</b><span>Pick who drives each practice, or tap <b>Fill in turns</b> to share it evenly.</span></div></div>'}</div></section>
   <section class="card"><h3>Start a carpool</h3><form id="nf"><div class="row2"><div><label for="nt">Team</label><select id="nt">${teams.map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select></div>
   <div><label for="nn">Name</label><input type="text" id="nn" maxlength="40" required placeholder="e.g. Holly Springs Tue/Thu"></div></div>
   <div class="actions"><button class="btn pri">Create carpool</button></div></form><p class="sub" style="margin-top:12px">Then add families you’ve connected with on the Find tab.</p></section>`;
@@ -336,7 +413,7 @@ async function renderCarpool(id) {
    ${addable.length ? `<label for="ad">Add a family you’ve connected with</label><div class="send"><select id="ad">${addable.map(f => `<option value="${f.family_id}">${esc(f.family_name)} · ${esc(f.town)}</option>`).join('')}</select><button class="btn" id="adb">Add</button></div>` : '<p class="meta" style="margin-top:10px">To add a family, connect with them on the Find tab first.</p>'}
   </section>
   <section class="card"><h2>Who drives</h2><p class="sub">Next four weeks. Plus ones ride along when they’re at the same park that day. Pick a driver, or fill the rotation in turns.</p>
-   ${drivers.length > 1 ? '<div class="actions" style="margin-top:0"><button class="btn sm" id="auto">Fill empty slots in turns</button></div>' : ''}
+   ${drivers.length > 1 ? '<div class="actions" style="margin-top:0"><button class="btn sm" id="auto">Fill in turns</button></div>' : ''}
    <div>${mainSess.map(s => { const r = rideOf(s.id), along = extra.filter(x => x.starts_on === s.starts_on && parkOf(x.field) === parkOf(s.field));
      const riders = kidsOn(cp.team_id).concat(along.flatMap(x => kidsOn(x.team_id)));
      return `<div class="sess"><div class="when">${dayName(s.starts_on)} ${dateLabel(s.starts_on).split(' ')[1]}<small>${esc(s.time_label)}</small></div><div><div>${esc(s.field)} <span class="meta">· ${esc(s.kind)}</span></div>
@@ -347,7 +424,7 @@ async function renderCarpool(id) {
   <section class="card"><h2>Chat</h2><div class="chat" id="chat">${(msgs || []).slice().reverse().map(m => msgHTML(m, nameOf)).join('') || '<p class="empty" id="nochat">Say hi to your carpool.</p>'}</div>
    <form class="send" id="sf"><input type="text" id="mi" maxlength="500" placeholder="Message your carpool" aria-label="Message" autocomplete="off"><button class="btn pri">Send</button></form></section>
   <section class="card"><button class="btn" id="leave">${cp.created_by === me.id ? 'Delete carpool' : 'Leave carpool'}</button></section>`;
-  const chat = $('#chat'); chat.scrollTop = chat.scrollHeight;
+  const chat = $('#chat'); chat.scrollTop = chat.scrollHeight; markRead({ kind: 'chat', ref: id });
   app.onclick = async e => {
     const u = e.target.closest('[data-unplus]');
     if (u) { const { error } = await sb.from('carpool_riders').delete().eq('carpool_id', id).eq('family_id', me.id).eq('team_id', u.dataset.unplus); if (error) return fail(error); toast('Plus one removed'); return renderCarpool(id); }
@@ -390,14 +467,115 @@ async function renderCarpool(id) {
 const msgHTML = (m, nameOf) => `<div class="msg ${m.family_id === me.id ? 'me' : ''}" data-id="${m.id}"><small>${esc(m.family_id === me.id ? 'You' : nameOf[m.family_id] || 'Family')} · ${new Date(m.created_at).toLocaleString('en-US', { weekday: 'short', hour: 'numeric', minute: '2-digit' })}</small>${esc(m.body)}</div>`;
 function addMsg(m, nameOf) { const c = $('#chat'); if (!c || c.querySelector(`[data-id="${m.id}"]`)) return; $('#nochat')?.remove(); c.insertAdjacentHTML('beforeend', msgHTML(m, nameOf)); c.scrollTop = c.scrollHeight; }
 
-// ---------------- profile ----------------
+// ---------------- alerts ----------------
+const ICON = { request: '🙋', offer: '🚗', update: '✅', connect: '🤝', carpool: '👥', chat: '💬', trip: '📍' };
+async function renderAlerts() {
+  const { data } = await sb.from('notifications').select('*').order('created_at', { ascending: false }).limit(60);
+  const list = data || [];
+  app.innerHTML = `<section class="card"><div class="row-between"><h2>Alerts</h2>${list.length ? '<button class="link" id="clr">Clear all</button>' : ''}</div>
+  <p class="sub">Ride requests and open seats on your team, updates on your rides, and new carpool messages. Choose what you get in <a href="#profile">Family → Notifications</a>.</p>
+  <div class="list">${list.map(n => `<a class="item alert ${n.read_at ? '' : 'unread'}" href="${esc(n.link || '#home')}"><div class="row-icon"><span class="ico" aria-hidden="true">${ICON[n.kind] || '🔔'}</span><div><h3>${esc(n.title)}</h3>${n.body ? `<div class="meta">${esc(n.body)}</div>` : ''}<div class="meta">${ago(n.created_at)}</div></div></div></a>`).join('') || '<p class="empty">Nothing yet. When a teammate needs a ride or someone drives your player, it shows up here.</p>'}</div></section>`;
+  if (list.some(n => !n.read_at)) markRead();
+  $('#clr') && ($('#clr').onclick = async () => { await sb.from('notifications').delete().eq('family_id', me.id); refreshBadge(); renderAlerts(); });
+}
+
+// ---------------- ride history (Pro) ----------------
+async function renderHistory() {
+  if (!isPro) return proLocked('Ride history', 'See every drive you gave and every ride your players got, with miles driven.');
+  const { data, error } = await sb.rpc('my_history', { from_day: null }); if (error) throw error;
+  const rows = data || [], drove = rows.filter(r => r.role === 'drove'), rode = rows.filter(r => r.role === 'rode');
+  const miles = drove.reduce((n, r) => n + (+r.est_miles || 0), 0);
+  const thanks = {}; rode.forEach(r => { thanks[r.other] = (thanks[r.other] || 0) + 1; });
+  const months = {}; rows.forEach(r => { const k = new Date(r.day + 'T12:00:00').toLocaleDateString('en-US', { month: 'long', year: 'numeric' }); (months[k] = months[k] || []).push(r); });
+  app.innerHTML = `<p><a href="#profile" class="meta">← Family</a></p>
+  <section class="card"><h2>Ride history ${proTag}</h2><p class="sub">The past 12 months. Miles are estimates for there and back from your home.</p>
+   <div class="stats"><div><b>${drove.length}</b><span>drives you gave</span></div><div><b>${rode.length}</b><span>rides your players got</span></div><div><b>${Math.round(miles)}</b><span>miles driven (est.)</span></div></div>
+   ${Object.keys(thanks).length ? `<p class="meta" style="margin-top:12px">Thanks to: ${Object.entries(thanks).sort((a, b) => b[1] - a[1]).map(([k, v]) => `${esc(k)} (${v})`).join(', ')}</p>` : ''}</section>
+  ${Object.entries(months).map(([m, list]) => `<section class="card"><h3>${esc(m)}</h3><div>${list.map(r => `<div class="sess"><div class="when">${dayName(r.day)} ${dateLabel(r.day).split(' ')[1]}<small>${esc((r.time_label || '').split('–')[0])}</small></div>
+    <div><div>${r.role === 'drove' ? `<b>You drove</b> · ${esc(r.other)}` : `<b>${esc(r.other)}</b> drove`}</div><div class="meta">${esc(r.team)} · ${esc(r.field)}${r.est_miles ? ' · about ' + esc(r.est_miles) + ' mi' : ''}</div></div>
+    <span class="tag ${r.role === 'drove' ? 'offer' : ''}">${r.how === 'carpool' ? 'Carpool' : 'One-off'}</span></div>`).join('')}</div></section>`).join('') || '<section class="card"><p class="empty">No past rides yet. After your first carpool or one-off ride, it shows up here.</p></section>'}`;
+}
+
+// ---------------- live trip: driver side (Pro) ----------------
+async function renderDrive(sid) {
+  if (!isPro) return proLocked('Live trip', 'Share your location with your riders while you drive.');
+  const { data: s } = await sb.from('sessions').select('*').eq('id', +sid).maybeSingle(); await loadParks();
+  if (!s) { app.innerHTML = '<div class="card"><p class="err">That practice isn’t available.</p><a class="btn" href="#home">Back</a></div>'; return; }
+  app.innerHTML = `<p><a href="#home" class="meta">← Home</a></p><section class="card"><div class="kicker">Live trip ${proTag}</div><h1>To ${esc(s.field)}</h1><p class="sub">${relDay(s.starts_on)} · ${esc(s.time_label)} · ${esc(teamName(s.team_id))}</p>
+   <div class="trip-stat" id="tstat">Starting… your phone may ask to share your location. Tap <b>Allow</b>.</div>
+   <p class="sub" style="margin-top:12px">The families riding with you can see where you are while this screen stays open. If you switch apps or lock the phone, sharing pauses until you come back. Please don’t use your phone while driving: set it in a mount before you leave.</p>
+   <div class="actions"><button class="btn pri wide" id="end">End trip</button></div></section>`;
+  if (!navigator.geolocation) { $('#tstat').textContent = 'This phone or browser can’t share location.'; return; }
+  let last = 0, wake = null, n = 0;
+  const send = async p => { const now = Date.now(); if (now - last < 15000) return; last = now;
+    const { error } = await sb.from('trip_locations').upsert({ session_id: +sid, driver: me.id, lat: p.coords.latitude, lng: p.coords.longitude, updated_at: new Date().toISOString() }, { onConflict: 'session_id,driver' });
+    n++; $('#tstat') && ($('#tstat').innerHTML = error ? 'Couldn’t share your location: ' + esc(error.message) : `<b>Sharing your location</b><br><span class="meta">Updated ${new Date().toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}${n === 1 ? ' · your riders got an alert' : ''}</span>`); };
+  const w = navigator.geolocation.watchPosition(send, e => { $('#tstat') && ($('#tstat').textContent = e.code === 1 ? 'Location is turned off for this app. On iPhone: Settings → Privacy → Location Services → Safari Websites → While Using. Then reopen this page.' : 'Looking for your location…'); }, { enableHighAccuracy: true, maximumAge: 10000, timeout: 30000 });
+  try { wake = await navigator.wakeLock?.request('screen'); } catch {}
+  cleanups.push(() => { navigator.geolocation.clearWatch(w); try { wake?.release(); } catch {} });
+  $('#end').onclick = async () => { await sb.from('trip_locations').delete().eq('session_id', +sid).eq('driver', me.id); toast('Trip ended. Thanks for driving!'); location.hash = 'home'; };
+}
+
+// ---------------- live trip: rider side (Pro) ----------------
+let LEAF = null;
+function leaflet() {
+  if (window.L) return Promise.resolve(window.L);
+  return LEAF || (LEAF = new Promise((ok, no) => { const l = document.createElement('link'); l.rel = 'stylesheet'; l.href = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.css'; document.head.appendChild(l);
+    const s = document.createElement('script'); s.src = 'https://unpkg.com/leaflet@1.9.4/dist/leaflet.js'; s.onload = () => ok(window.L); s.onerror = no; document.head.appendChild(s); }));
+}
+async function renderTrack(sid, drv) {
+  if (!isPro) return proLocked('Live trip', 'See where your player’s driver is on the way.');
+  const [{ data: s }, { data: rows }, { data: dir }] = await Promise.all([sb.from('sessions').select('*').eq('id', +sid).maybeSingle(), sb.from('trip_locations').select('*').eq('session_id', +sid).eq('driver', drv), sb.rpc('family_directory')]);
+  await loadParks(); const park = s ? PARKS[parkOf(s.field)] : null, who = (dir || []).find(f => f.family_id === drv)?.family_name || 'Your driver';
+  app.innerHTML = `<p><a href="#home" class="meta">← Home</a></p><section class="card"><div class="kicker">Live trip ${proTag}</div><h2>${esc(who)}</h2><p class="sub">${s ? `${relDay(s.starts_on)} · ${esc(s.time_label)} · ${esc(s.field)}` : ''}</p>
+   <div id="map" class="map" role="img" aria-label="Map showing where the driver is"></div><div class="trip-stat" id="tinfo">Loading…</div></section>`;
+  let L = null, map = null, car = null; try { L = await leaflet(); } catch { $('#map').remove(); }
+  const show = row => {
+    if (!$('#tinfo')) return;
+    if (!row) { $('#tinfo').innerHTML = `<b>Not sharing right now</b><br><span class="meta">${esc(who)} hasn’t started the trip yet, or it has ended. This page updates by itself.</span>`; return; }
+    const toMe = roadMi(row.lat, row.lng, fam.lat == null ? null : +fam.lat, fam.lng == null ? null : +fam.lng), toPark = park?.lat ? roadMi(row.lat, row.lng, +park.lat, +park.lng) : null;
+    $('#tinfo').innerHTML = `<b>${esc(who)} is on the way</b><br>${toMe != null ? `About ${toMe.toFixed(1)} mi from your home` : ''}${toMe != null && toPark != null ? ' · ' : ''}${toPark != null ? `about ${toPark.toFixed(1)} mi from ${esc(park.name)}` : ''}<br><span class="meta">Updated ${ago(row.updated_at)}</span>`;
+    if (!L || !$('#map')) return;
+    if (!map) { map = L.map('map', { zoomControl: true }).setView([row.lat, row.lng], 13);
+      L.tileLayer('https://tile.openstreetmap.org/{z}/{x}/{y}.png', { maxZoom: 19, attribution: '© OpenStreetMap contributors' }).addTo(map);
+      if (park?.lat) L.marker([+park.lat, +park.lng]).addTo(map).bindTooltip(park.name);
+      car = L.circleMarker([row.lat, row.lng], { radius: 11, color: '#591426', fillColor: '#d4bd71', fillOpacity: 1, weight: 4 }).addTo(map).bindTooltip(who, { permanent: true, direction: 'top', offset: [0, -10] });
+    } else { car.setLatLng([row.lat, row.lng]); map.panTo([row.lat, row.lng]); }
+  };
+  show(rows?.[0]);
+  const ch = sb.channel('trip-' + sid + '-' + drv).on('postgres_changes', { event: '*', schema: 'public', table: 'trip_locations', filter: `session_id=eq.${+sid}` }, p => { const r = p.new?.driver ? p.new : p.old; if (r?.driver === drv) show(p.eventType === 'DELETE' ? null : p.new); }).subscribe();
+  const poll = setInterval(async () => { const { data } = await sb.from('trip_locations').select('*').eq('session_id', +sid).eq('driver', drv); show(data?.[0]); }, 20000);
+  cleanups.push(() => { sb.removeChannel(ch); clearInterval(poll); try { map?.remove(); } catch {} });
+  markRead({ kind: 'trip', ref: String(sid) });
+}
+
+// ---------------- family (settings) ----------------
 function renderProfile() {
-  app.innerHTML = `<section class="card"><h2>Your family</h2>${familyForm(fam)}</section>
-  <section class="card"><h2>Your teams</h2><div class="list">${teams.map(t => `<div class="item"><div><h3>${esc(t.name)}</h3><div class="meta">Coach ${esc(t.coach || '')}${t.player_first_name ? ' · ' + esc(t.player_first_name) : ''}</div></div><button class="btn sm" data-leave="${esc(t.id)}">Leave</button></div>`).join('')}</div>
+  const n = { ...DEF_NOTIFY, ...(fam.notify || {}) };
+  const ck = (k, label) => `<label class="check"><input type="checkbox" data-nf="${k}" ${n[k] ? 'checked' : ''}> ${label}</label>`;
+  app.innerHTML = `<nav class="jump" aria-label="On this page"><a href="#ff-card" data-jump="ff-card">Family</a><a href="#nf-card" data-jump="nf-card">Notifications</a><a href="#tm-card" data-jump="tm-card">Teams</a><a href="#history">Ride history</a><a href="#help">Help</a></nav>
+  <section class="card" id="ff-card"><h2>Your family</h2>${familyForm(fam)}</section>
+  <section class="card" id="nf-card"><h2>Notifications ${proTag}</h2>${isPro ? `
+   <h3 style="margin-top:12px">Email reminders</h3>
+   ${ck('remind_driver', 'When I’m driving: who to pick up, where and their phone numbers')}
+   ${ck('remind_rider', 'When someone is driving my player')}
+   ${ck('remind_unfilled', 'When my ride request still has no driver')}
+   <label for="nwhen">Send reminders</label><select id="nwhen"><option value="evening" ${n.when === 'evening' ? 'selected' : ''}>The evening before (about 7 PM)</option><option value="morning" ${n.when === 'morning' ? 'selected' : ''}>The morning of (about 7 AM)</option><option value="both" ${n.when === 'both' ? 'selected' : ''}>Both</option></select>
+   ${ck('email_needed', 'Also email me when a teammate still needs a ride (sent with the reminders)')}
+   <h3 style="margin-top:18px">Alerts in the app</h3>
+   ${ck('app_requests', 'Teammates asking for a ride or offering seats')}
+   ${ck('app_updates', 'Updates on my rides and carpools (a driver said yes, a ride changed, a carpool request)')}
+   ${ck('app_chat', 'New carpool chat messages')}
+   <div class="actions"><button class="btn pri" id="nsave">Save notifications</button></div>` : '<p class="sub">Choose which reminders and alerts you get. Part of Velocity Carpool Pro; ask your club to turn it on.</p>'}</section>
+  <section class="card" id="tm-card"><h2>Your teams</h2><div class="list">${teams.map(t => `<div class="item"><div><h3>${esc(t.name)}</h3><div class="meta">Coach ${esc(t.coach || '')}${t.player_first_name ? ' · ' + esc(t.player_first_name) : ''}</div></div><button class="btn sm" data-leave="${esc(t.id)}">Leave</button></div>`).join('')}</div>
   <div class="actions"><a class="btn" href="#join">Join another team</a></div></section>
-  <section class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(me.email)}.</p><div class="actions"><button class="btn" id="out">Sign out</button><button class="btn" id="del">Remove my family from the app</button></div></section>`;
+  <section class="card"><div class="row-between"><div><h3>Ride history ${isPro ? proTag : ''}</h3><p class="sub" style="margin:2px 0 0">Drives you gave, rides you got, miles driven.</p></div><a class="btn sm" href="#history">Open</a></div></section>
+  <section class="card"><h2>Account</h2><p class="sub">Signed in as ${esc(me.email)}.</p><div class="actions"><a class="btn" href="#help">Help</a><button class="btn" id="out">Sign out</button><button class="btn" id="del">Remove my family from the app</button></div></section>`;
   wireFamilyForm(async () => { toast('Saved'); await loadMe(); renderProfile(); });
+  $('#nsave') && ($('#nsave').onclick = async () => { const v = { ...n, when: $('#nwhen').value }; document.querySelectorAll('[data-nf]').forEach(c => { v[c.dataset.nf] = c.checked; });
+    const { error } = await sb.from('families').update({ notify: v }).eq('id', me.id); if (error) return fail(error); fam.notify = v; toast('Notification settings saved'); });
   app.onclick = async e => {
+    const j = e.target.closest('[data-jump]'); if (j) { e.preventDefault(); document.getElementById(j.dataset.jump)?.scrollIntoView({ behavior: 'smooth' }); return; }
     const b = e.target.closest('[data-leave]'); if (!b) return;
     if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again'; return; }
     const { error } = await sb.from('family_teams').delete().eq('family_id', me.id).eq('team_id', b.dataset.leave);
@@ -411,6 +589,38 @@ function renderProfile() {
   };
 }
 
+// ---------------- help ----------------
+function renderHelp() {
+  const qa = [
+    ['Getting started', [
+      ['What is Velocity Carpool?', 'Carolina Velocity’s own app for sharing rides to practices and games. It’s free for families and only families on your team can see you.'],
+      ['How do I join my team?', 'Use the 6-character team code from your coach or the club email. Players on more than one team? Join each team from <b>Family → Join another team</b>. Practices for every player show together on Home.'],
+      ['Can I put the app on my phone’s home screen?', 'Yes. iPhone: open the app in Safari, tap the Share button, then <b>Add to Home Screen</b>. Android: tap the ⋮ menu in Chrome, then <b>Add to Home screen</b>.']]],
+    ['Getting a ride', [
+      ['I need a ride for one practice. What do I do?', 'On <b>Home</b>, find the practice and tap <b>Need a ride</b>. Families on your team get an alert. When someone says yes, the practice shows who’s driving, and you can tap <b>Driver’s contact</b>.'],
+      ['Someone offered open seats. How do I take one?', 'Open seats show on Home under <b>Open seats on your team</b>. Tap <b>Ride along</b>. The seat is yours right away.'],
+      ['Plans changed and I don’t need the ride.', 'Tap <b>Cancel request</b> on that practice. If a driver had already said yes, they get an alert.']]],
+    ['Driving', [
+      ['I’m driving anyway and have room.', 'On Home, tap <b>Offer seats</b> on that practice and pick how many. Your team gets an alert and families can claim a seat.'],
+      ['A teammate needs a ride and I can help.', 'Under <b>Teammates who need a ride</b>, tap <b>I can drive</b>. Their address, phone and a Google Maps route show under <b>Rides you’re giving</b> → <b>Pickup details</b>.'],
+      ['I can’t make a ride I said yes to.', 'Under <b>Rides you’re giving</b>, tap <b>Can’t make it</b>. The ride opens again and the family gets an alert.']]],
+    ['Regular carpools', [
+      ['How do I set up a carpool for the same nights every week?', '1. On <b>Find</b>, tap <b>Ask to carpool</b> on families near you. 2. When they say yes, go to <b>Carpools</b> and create one. 3. Add the families and pick who drives each practice, or tap <b>Fill in turns</b>.'],
+      ['How do the kids get to the driver?', 'In each carpool, every family picks: the driver picks us up, we drop off at the driver’s house, or we meet at a spot (like a store parking lot halfway).'],
+      ['My kids are on different teams. Can a sibling ride along?', 'Yes. Siblings at the same park on the same day show as one trip. In a carpool, use <b>Add plus one</b> to bring a sibling from another team.'],
+      ['What if a family lives out of the way?', 'Find shows about how many miles apart you are and how many minutes a pickup would add, with an <b>On the way</b> or <b>Out of the way</b> tag. For out-of-the-way families, meeting halfway works well.']]],
+    ['Pro features', [
+      ['What is the live trip?', 'When the driver taps <b>Start trip</b> on the day of practice, the families riding with them get an alert and can watch the car on a map. Sharing only runs while the driver keeps the app open, and it stops when they tap <b>End trip</b>.'],
+      ['What reminders will I get?', 'By email, the evening before (or the morning of, your choice): drivers get who to pick up and where; families get who’s driving. Change this in <b>Family → Notifications</b>.'],
+      ['Where is my ride history?', '<b>Family → Ride history</b> shows the drives you gave, the rides your players got and miles driven.']]],
+    ['Privacy and safety', [
+      ['Who can see my address and phone?', 'Only families you ride with: your carpool, or the one family on a single ride. Everyone else on your team sees your family name, town and about how far away you live.'],
+      ['Does the club check drivers?', 'No. Rides are arranged between families, and Carolina Velocity provides the app only. Ride with families you know and are comfortable with, and follow car seat and booster rules.'],
+      ['How do I leave?', '<b>Family → Remove my family from the app</b> deletes your family, requests and messages.']]]];
+  app.innerHTML = `<p><a href="#home" class="meta">← Back</a></p><section class="card"><h1>Help</h1><p class="sub">Quick answers about Velocity Carpool. Tap a question to open it.</p></section>
+  ${qa.map(([h, list]) => `<section class="card"><h2>${esc(h)}</h2>${list.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${a}</p></details>`).join('')}</section>`).join('')}`;
+}
+
 // ---------------- club admin ----------------
 async function renderAdmin() {
   const [{ data: ts }, { data: parks }] = await Promise.all([sb.rpc('admin_teams'), sb.from('parks').select('*').order('name')]);
@@ -419,6 +629,8 @@ async function renderAdmin() {
   <div class="scroll"><table><thead><tr><th>Team</th><th>Coach</th><th>Code</th><th class="n">Families</th><th class="n">Carpools</th><th></th></tr></thead><tbody>
   ${(ts || []).map(t => `<tr><td>${esc(t.name)}</td><td>${esc(t.coach || '')}</td><td><code>${esc(t.join_code)}</code></td><td class="n">${esc(t.families)}</td><td class="n">${esc(t.carpools)}</td><td><button class="btn sm" data-code="${esc(t.id)}">New code</button></td></tr>`).join('')}
   </tbody></table></div><div class="actions"><button class="btn" id="copyCodes">Copy all codes</button></div></section>
+  <section class="card"><h2>Velocity Carpool Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats and carpools are always included.</p>
+  <p><b>${isPro ? 'Pro is ON for all families.' : 'Pro is off.'}</b></p><div class="actions"><button class="btn ${isPro ? '' : 'pri'}" id="proT">${isPro ? 'Turn Pro off' : 'Turn Pro on'}</button></div></section>
   <section class="card"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
   <div class="list">${(parks || []).map(p => `<div class="item"><div><h3>${esc(p.name)}</h3><div class="meta">${esc(p.address)} · ${p.lat ? `on the map (${esc(p.lat)}, ${esc(p.lng)})` : '<b>not on the map yet</b>'}</div>
     <div class="send"><input type="text" data-ll="${esc(p.key)}" placeholder="Paste location from Google Maps, e.g. 35.6653, -78.7634" aria-label="Location for ${esc(p.name)}"><button class="btn sm" data-llsave="${esc(p.key)}">Save</button></div></div></div>`).join('')}</div>
@@ -442,6 +654,8 @@ async function renderAdmin() {
   $('#geo').onclick = async () => { let n = 0; for (const p of (parks || []).filter(p => !p.lat)) { $('#geom').textContent = 'Looking up ' + p.name + '…'; const g = await geocode(p.address);
       if (g) { await sb.from('parks').update({ lat: +g.latx.toFixed(5), lng: +g.lngx.toFixed(5) }).eq('key', p.key); n++; } await new Promise(r => setTimeout(r, 1100)); }
     toast(n ? `Found ${n} park${n > 1 ? 's' : ''}` : 'Nothing new found'); renderAdmin(); };
+  $('#proT').onclick = async () => { const b = $('#proT'); if (b.dataset.sure !== '1') { b.dataset.sure = '1'; b.textContent = 'Tap again to confirm'; return; }
+    const { error } = await sb.from('app_settings').upsert({ key: 'pro', value: { enabled: !isPro } }); if (error) return fail(error); await loadMe(); toast(isPro ? 'Pro is on' : 'Pro is off'); renderAdmin(); };
   $('#copyCodes').onclick = async () => { try { await navigator.clipboard.writeText((ts || []).map(t => `${t.name}: ${t.join_code}`).join('\n')); toast('Codes copied'); } catch { toast('Couldn’t copy – select the table instead'); } };
   $('#impb').onclick = async () => {
     const byName = Object.fromEntries((ts || []).map(t => [t.name.toLowerCase().replace(/[^a-z0-9]/g, ''), t.id]));
