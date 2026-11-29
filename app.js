@@ -860,6 +860,7 @@ function wirePreview(f, short) {
 }
 async function renderOwner() {
   if (!isOwner) { app.innerHTML = '<div class="card"><p class="err">Only Teamtrek owners can open this.</p></div>'; return; }
+  applyBrand(null);
   const { data, error } = await sb.rpc('owner_clubs'); if (error) throw error;
   const clubs = data || [], act = clubs.filter(c => c.status === 'active'), sum = k => clubs.reduce((n, c) => n + Number(c[k] || 0), 0);
   app.innerHTML = `<section class="hero tt"><div class="row-between"><div><h1>Teamtrek dashboard</h1><p>Every club on Teamtrek. You see numbers and settings, never families’ names, addresses or kids.</p></div><img src="teamtrek.png" alt="" class="tt-mark"></div></section>
