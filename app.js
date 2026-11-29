@@ -778,27 +778,85 @@ async function renderSchedule(teamId) {
 // ---------------- Teamtrek owner dashboard: every club, numbers only ----------------
 const familyLink = slug => location.origin + location.pathname + '?club=' + encodeURIComponent(slug);
 const slugify = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
-function clubForm(c = {}) {
-  const isNew = !c.id;
-  return `<form class="gform clubform" data-cid="${c.id || ''}">
-   <div class="row2"><label>Club name<input type="text" name="name" required maxlength="60" placeholder="e.g. Apex United SC" value="${esc(c.name)}"></label>
-   <label>Short name <small style="font-weight:400">(shows as “… Carpool”)</small><input type="text" name="short_name" required maxlength="24" placeholder="e.g. Apex United" value="${esc(c.short_name)}"></label></div>
-   ${isNew ? `<label>Web name <small style="font-weight:400">(goes in the family link, letters and dashes)</small><input type="text" name="slug" required maxlength="30" pattern="[a-z0-9-]{2,30}" placeholder="apex-united" value=""></label>` : ''}
-   <div class="row2"><label>Motto <small style="font-weight:400">(optional)</small><input type="text" name="motto" maxlength="40" placeholder="e.g. Together we rise" value="${esc(c.motto)}"></label>
-   <label>Logo link <small style="font-weight:400">(optional, an image web address)</small><input type="url" name="logo_url" maxlength="400" placeholder="https://…/logo.png" value="${esc(c.logo_url && /^https?:/.test(c.logo_url) ? c.logo_url : (c.logo_url || ''))}"></label></div>
-   <div class="colors"><label>Main color<input type="color" name="color_primary" value="${esc(c.color_primary || '#1f4e79')}"></label><label>Dark color<input type="color" name="color_dark" value="${esc(c.color_dark || '#0f2740')}"></label><label>Accent<input type="color" name="color_accent" value="${esc(c.color_accent || '#f2b632')}"></label></div>
-   <div class="preview" aria-hidden="true"><img alt="" src="${esc(c.logo_url || 'teamtrek.png')}"><span><b>${esc(c.short_name || 'Club')} Carpool</b><small>${esc(c.motto || 'Powered by Teamtrek')}</small></span></div>
-   ${isNew ? `<label>Club admin’s email <small style="font-weight:400">(they sign in with this and run their club)</small><input type="email" name="contact_email" required placeholder="director@club.org"></label>
-   <label class="check" style="color:var(--ink)"><input type="checkbox" name="pro"> Start them on Pro</label>` : `<label>Main contact email<input type="email" name="contact_email" value="${esc(c.contact_email)}"></label>`}
-   <div class="actions"><button class="btn pri">${isNew ? 'Create club' : 'Save changes'}</button><button type="button" class="btn" data-closeform>Cancel</button></div></form>`;
+// ---- logo upload and colors picked from the logo ----
+const hx = n => n.toString(16).padStart(2, '0'), toHex = ([r, g, b]) => '#' + hx(r) + hx(g) + hx(b);
+const fromHex = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16));
+function rgb2hsl([r, g, b]) { r /= 255; g /= 255; b /= 255; const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2; if (mx === mn) return [0, 0, l];
+  const d = mx - mn, s = l > .5 ? d / (2 - mx - mn) : d / (mx + mn); const h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4; return [h * 60, s, l]; }
+function hsl2rgb([h, s, l]) { const k = n => (n + h / 30) % 12, a = s * Math.min(l, 1 - l), f = n => l - a * Math.max(-1, Math.min(k(n) - 3, 9 - k(n), 1)); return [f(0), f(8), f(4)].map(v => Math.round(v * 255)); }
+const lum = c => { const [r, g, b] = c.map(v => { v /= 255; return v <= .03928 ? v / 12.92 : ((v + .055) / 1.055) ** 2.4; }); return .2126 * r + .7152 * g + .0722 * b; };
+const contrastWhite = c => 1.05 / (lum(c) + .05);
+const darkenFor = (c, min) => { let [h, s, l] = rgb2hsl(c), out = c; while (contrastWhite(out) < min && l > .04) { l -= .03; out = hsl2rgb([h, s, l]); } return out; };
+function paletteFrom(img) {
+  const cv = document.createElement('canvas'); cv.width = cv.height = 64; const x = cv.getContext('2d'); x.drawImage(img, 0, 0, 64, 64);
+  const px = x.getImageData(0, 0, 64, 64).data, bins = {};
+  for (let i = 0; i < px.length; i += 4) { if (px[i + 3] < 128) continue; const c = [px[i], px[i + 1], px[i + 2]], [, s, l] = rgb2hsl(c); if (l > .93 || (s < .12 && l > .75)) continue;
+    const k = c.map(v => v >> 4).join(','); (bins[k] = bins[k] || { n: 0, r: 0, g: 0, b: 0 }); bins[k].n++; bins[k].r += c[0]; bins[k].g += c[1]; bins[k].b += c[2]; }
+  const cols = Object.values(bins).map(b => { const c = [b.r / b.n, b.g / b.n, b.b / b.n].map(Math.round), [h, s, l] = rgb2hsl(c); return { c, h, s, l, n: b.n, score: b.n * (.25 + s) * (l < .2 ? .45 : l > .8 ? .6 : 1) }; }).sort((a, b) => b.score - a.score);
+  if (!cols.length) return null;
+  const main = cols[0], hd = (a, b) => Math.min(Math.abs(a - b), 360 - Math.abs(a - b));
+  const accOk = o => o !== main && o.s > .25 && (hd(o.h, main.h) > 35 || Math.abs(o.l - main.l) > .3) && o.l > .35;
+  const acc = cols.find(o => accOk(o) && o.l < .85) || cols.find(accOk) || cols.find(o => o !== main && o.l > .45);
+  const primary = darkenFor(main.c, 4.5), [h, s, pl] = rgb2hsl(primary), dark = darkenFor(hsl2rgb([h, Math.min(1, s), Math.min(.17, pl * .6)]), 9);
+  let accent = acc ? acc.c : main.l < .5 ? hsl2rgb([h, Math.max(.5, s), .62]) : [242, 182, 50];
+  if (contrastWhite(accent) > 3.2) { const [ah, as] = rgb2hsl(accent); accent = hsl2rgb([ah, as, .66]); }
+  return { color_primary: toHex(primary), color_dark: toHex(dark), color_accent: toHex(accent) };
 }
-function wirePreview(f) {
-  const pv = f.querySelector('.preview'), upd = () => { const v = n => f.querySelector(`[name=${n}]`)?.value || '';
-    pv.style.background = v('color_dark'); pv.style.borderColor = v('color_accent'); pv.querySelector('b').textContent = (v('short_name') || 'Club') + ' Carpool';
+const loadImg = src => new Promise((ok, no) => { const i = new Image(); i.crossOrigin = 'anonymous'; i.onload = () => ok(i); i.onerror = no; i.src = src; });
+async function uploadLogo(file, club) {
+  if (!/^image\/(png|jpe?g|webp|gif)$/.test(file.type)) throw new Error('Pick a PNG, JPG or WebP image.');
+  if (file.size > 8e6) throw new Error('That image is too big. Pick one under 8 MB.');
+  const url = URL.createObjectURL(file), img = await loadImg(url); URL.revokeObjectURL(url);
+  const k = Math.min(1, 512 / Math.max(img.width, img.height)), cv = document.createElement('canvas'); cv.width = Math.round(img.width * k); cv.height = Math.round(img.height * k);
+  cv.getContext('2d').drawImage(img, 0, 0, cv.width, cv.height);
+  const blob = await new Promise(r => cv.toBlob(r, 'image/png'));
+  const path = `${club || 'owner'}/logo-${Date.now()}-${Math.random().toString(36).slice(2, 7)}.png`;
+  const { error } = await sb.storage.from('club-logos').upload(path, blob, { contentType: 'image/png', upsert: false });
+  if (error) throw error;
+  return { url: sb.storage.from('club-logos').getPublicUrl(path).data.publicUrl, colors: paletteFrom(img) };
+}
+function clubForm(c = {}, { admin = false } = {}) {
+  const isNew = !c.id && !admin;
+  return `<form class="gform clubform" data-cid="${c.id || ''}" ${admin ? 'data-admin="1"' : ''}>
+   ${admin ? '' : `<div class="row2"><label>Club name<input type="text" name="name" required maxlength="60" placeholder="e.g. Apex United SC" value="${esc(c.name)}"></label>
+   <label>Short name <small style="font-weight:400">(shows as “… Carpool”)</small><input type="text" name="short_name" required maxlength="24" placeholder="e.g. Apex United" value="${esc(c.short_name)}"></label></div>`}
+   ${isNew ? `<label>Web name <small style="font-weight:400">(goes in the family link, letters and dashes)</small><input type="text" name="slug" required maxlength="30" pattern="[a-z0-9-]{2,30}" placeholder="apex-united" value=""></label>` : ''}
+   <label>Motto <small style="font-weight:400">(optional)</small><input type="text" name="motto" maxlength="40" placeholder="e.g. Together we rise" value="${esc(c.motto)}"></label>
+   <label>Logo</label>
+   <div class="logo-pick"><img data-logoimg alt="" src="${esc(c.logo_url || 'teamtrek.png')}">
+     <div><label class="btn sm pri filebtn">Upload logo<input type="file" accept="image/png,image/jpeg,image/webp" data-logofile hidden></label>
+     <p class="meta" style="margin:6px 0 0">PNG or JPG. We pick the club colors from it, and you can still change them.</p>
+     <details class="tiny"><summary>Or paste a link to the logo</summary><input type="url" name="logo_url" maxlength="400" placeholder="https://…/logo.png" value="${esc(c.logo_url || '')}"><button type="button" class="btn sm" data-fromlink>Pick colors from this logo</button></details>
+     <span class="meta" data-logomsg></span></div></div>
+   <label>Colors</label>
+   <div class="colors"><label>Main<input type="color" name="color_primary" value="${esc(c.color_primary || '#1f4e79')}"></label><label>Dark<input type="color" name="color_dark" value="${esc(c.color_dark || '#0f2740')}"></label><label>Accent<input type="color" name="color_accent" value="${esc(c.color_accent || '#f2b632')}"></label></div>
+   <p class="meta" data-contrast style="margin:6px 0 0"></p>
+   <div class="preview" aria-hidden="true"><img alt="" src="${esc(c.logo_url || 'teamtrek.png')}"><span><b>${esc(c.short_name || 'Club')} Carpool</b><small>${esc(c.motto || 'Powered by Teamtrek')}</small></span><i class="pv-btn">Need a ride</i></div>
+   ${admin ? '' : isNew ? `<label>Club admin’s email <small style="font-weight:400">(they sign in with this and run their club)</small><input type="email" name="contact_email" required placeholder="director@club.org"></label>
+   <label class="check" style="color:var(--ink)"><input type="checkbox" name="pro"> Start them on Pro</label>` : `<label>Main contact email<input type="email" name="contact_email" value="${esc(c.contact_email)}"></label>`}
+   <div class="actions"><button class="btn pri">${isNew ? 'Create club' : 'Save changes'}</button>${admin ? '' : '<button type="button" class="btn" data-closeform>Cancel</button>'}</div></form>`;
+}
+function wirePreview(f, short) {
+  const pv = f.querySelector('.preview'), v = n => f.querySelector(`[name=${n}]`)?.value || '';
+  const upd = () => {
+    pv.style.background = v('color_dark'); pv.style.borderColor = v('color_accent'); pv.querySelector('b').textContent = (v('short_name') || short || 'Club') + ' Carpool';
     pv.querySelector('small').textContent = v('motto') || 'Powered by Teamtrek'; pv.querySelector('small').style.color = v('color_accent');
-    const l = v('logo_url'); pv.querySelector('img').src = /^https?:\/\//.test(l) || l === 'crest.png' ? l : 'teamtrek.png';
+    pv.querySelector('.pv-btn').style.background = v('color_primary');
+    const l = v('logo_url'), src = /^https:\/\//.test(l) || l === 'crest.png' ? l : 'teamtrek.png'; pv.querySelector('img').src = src; f.querySelector('[data-logoimg]').src = src;
+    const low = [['color_primary', 'Main'], ['color_dark', 'Dark']].filter(([k]) => contrastWhite(fromHex(v(k))) < 4.5).map(([, n]) => n);
+    f.querySelector('[data-contrast]').textContent = low.length ? `⚠ White text is hard to read on the ${low.join(' and ')} color. Pick a darker shade.` : '';
     const sl = f.querySelector('[name=slug]'); if (sl && !sl.dataset.touched) sl.value = slugify(v('short_name')); };
-  f.addEventListener('input', e => { if (e.target.name === 'slug') e.target.dataset.touched = '1'; upd(); }); upd();
+  const setColors = c => { if (!c) return false; for (const k in c) f.querySelector(`[name=${k}]`).value = c[k]; return true; };
+  const msg = t => { f.querySelector('[data-logomsg]').textContent = t; };
+  f.addEventListener('input', e => { if (e.target.name === 'slug') e.target.dataset.touched = '1'; upd(); });
+  f.querySelector('[data-logofile]').onchange = async e => { const file = e.target.files[0]; if (!file) return; msg('Uploading…');
+    try { const r = await uploadLogo(file, f.dataset.cid || null); f.querySelector('[name=logo_url]').value = r.url;
+      msg(setColors(r.colors) ? 'Logo uploaded. Colors picked from it; adjust if you like.' : 'Logo uploaded.'); upd(); }
+    catch (err) { msg(''); fail(err, 'Couldn’t upload that image.'); } e.target.value = ''; };
+  f.querySelector('[data-fromlink]').onclick = async () => { const l = v('logo_url'); if (!/^https:\/\//.test(l)) return toast('Paste a link that starts with https://');
+    try { const c = paletteFrom(await loadImg(l)); msg(setColors(c) ? 'Colors picked from the logo.' : 'Couldn’t find colors in that logo.'); upd(); }
+    catch { msg('That site doesn’t allow reading the image. Upload the logo file instead.'); } };
+  upd();
 }
 async function renderOwner() {
   if (!isOwner) { app.innerHTML = '<div class="card"><p class="err">Only Teamtrek owners can open this.</p></div>'; return; }
@@ -857,7 +915,7 @@ async function renderAdmin() {
   app.innerHTML = `<section class="card club-head"><div class="row-icon2"><img src="${esc(C.logo_url || 'teamtrek.png')}" alt="" class="club-logo"><div><div class="kicker">Club admin</div><h1>${esc(C.name || 'Your club')}</h1></div></div>
    ${adminClubs.length > 1 ? `<label for="aclub">Club</label><select id="aclub">${adminClubs.map(id => `<option value="${id}" ${id === club ? 'selected' : ''}>${esc(clubsAll.find(c => c.id === id)?.name || id)}</option>`).join('')}</select>` : ''}
    <div class="actions">${isOwner ? '<a class="btn sm" href="#owner">Teamtrek dashboard</a>' : ''}${C.slug ? `<button class="btn sm" id="copyFam">Copy family link</button>` : ''}</div></section>
-  <nav class="jump" aria-label="On this page"><a href="#" data-jump="a-teams">Teams &amp; codes</a><a href="#" data-jump="a-imp">Practices &amp; games</a><a href="#" data-jump="a-tm">Team managers</a><a href="#" data-jump="a-parks">Parks</a><a href="#" data-jump="a-pro">Pro</a></nav>
+  <nav class="jump" aria-label="On this page"><a href="#" data-jump="a-teams">Teams &amp; codes</a><a href="#" data-jump="a-imp">Practices &amp; games</a><a href="#" data-jump="a-tm">Team managers</a><a href="#" data-jump="a-parks">Parks</a><a href="#" data-jump="a-look">Look</a><a href="#" data-jump="a-pro">Pro</a></nav>
   
   <section class="card" id="a-teams"><h2>Teams &amp; join codes</h2><p class="sub">${total} team sign-ups · share each code with that team’s coach or families. Make a new code if one gets shared too widely.</p>
   <div class="scroll"><table><thead><tr><th>Team</th><th>Coach</th><th>Code</th><th class="n">Families</th><th class="n">Carpools</th><th></th></tr></thead><tbody>
@@ -868,6 +926,7 @@ async function renderAdmin() {
   <section class="card" id="a-imp"><h2>Import practices and games</h2><p class="sub">Pick what you’re importing, then paste from a spreadsheet. Anything already in the app is kept; new rows are added. Practices from the Spring Practice Board (<b>Copy season for Sheets</b>) paste straight in.</p>${importBox('adImp')}</section>
   <section class="card" id="a-tm"><h2>Team managers</h2><p class="sub">Parents who can add, change and cancel <b>games</b> for their own team (not practices). They see <b>Manage games</b> on their Family tab.</p>
    <label for="tmTeam">Team</label><select id="tmTeam"><option value="">Choose a team…</option>${(ts || []).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select><div id="tmBox"></div></section>
+  <section class="card" id="a-look"><h2>Your club’s look</h2><p class="sub">Your logo, colors and motto show for every family in your club.</p>${clubForm(C, { admin: true })}</section>
   <section class="card" id="a-pro"><h2>Teamtrek Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats, carpools and games are always included.</p>
   <p><b>${C.pro ? `Pro is ON for all ${esc(C.short_name || '')} families.` : 'Your club is on the free plan.'}</b></p><p class="meta">Your plan is managed by Teamtrek.</p></section>
   <section class="card" id="a-parks"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
@@ -904,6 +963,9 @@ async function renderAdmin() {
   $('#geo').onclick = async () => { let n = 0; for (const p of (parks || []).filter(p => !p.lat)) { $('#geom').textContent = 'Looking up ' + p.name + '…'; const g = await geocode(p.address);
       if (g) { await sb.from('parks').update({ lat: +g.latx.toFixed(5), lng: +g.lngx.toFixed(5) }).eq('key', p.key); n++; } await new Promise(r => setTimeout(r, 1100)); }
     toast(n ? `Found ${n} park${n > 1 ? 's' : ''}` : 'Nothing new found'); renderAdmin(); };
+  const lf = $('#a-look form'); wirePreview(lf, C.short_name);
+  lf.onsubmit = async e => { e.preventDefault(); const fd = new FormData(lf), v = {}; for (const k of ['motto', 'logo_url', 'color_primary', 'color_dark', 'color_accent']) v[k] = String(fd.get(k) || '').trim();
+    const { error } = await sb.rpc('admin_save_brand', { club, v }); if (error) return fail(error); toast('Your club’s look is saved'); await loadMe(); renderAdmin(); };
   $('#aclub') && ($('#aclub').onchange = e => { try { sessionStorage.setItem('tt-aclub', e.target.value); } catch {} renderAdmin(); });
   $('#copyFam') && ($('#copyFam').onclick = async () => { try { await navigator.clipboard.writeText(familyLink(C.slug)); toast('Family link copied'); } catch { toast(familyLink(C.slug)); } });
   $('#addTeam').onsubmit = async e => { e.preventDefault(); const fd = new FormData(e.target);

@@ -141,3 +141,9 @@ input[type=url]{width:100%;min-height:46px;padding:9px 12px;border:1px solid var
 .preview{display:flex;gap:10px;align-items:center;color:#fff;border-radius:12px;padding:10px 14px;margin-top:14px;border:3px solid}
 .preview img{height:40px;width:40px;object-fit:contain;border-radius:8px;background:#fff}
 .preview b{display:block;font:700 21px/1 "Barlow Condensed",sans-serif}.preview small{display:block;font:600 12px Barlow,sans-serif;letter-spacing:.08em;text-transform:uppercase}
+.logo-pick{display:grid;grid-template-columns:72px minmax(0,1fr);gap:12px;align-items:start;margin-top:6px}
+.logo-pick>img{width:72px;height:72px;object-fit:contain;border-radius:12px;border:1px solid var(--line);background:#fff}
+.filebtn{display:inline-flex;cursor:pointer;margin:0}
+details.tiny{margin-top:6px}details.tiny summary{cursor:pointer;font-size:14px;color:var(--acc);min-height:32px}
+details.tiny input{margin:6px 0}
+.pv-btn{margin-left:auto;font:600 13px Barlow,sans-serif;font-style:normal;color:#fff;padding:7px 12px;border-radius:999px;white-space:nowrap}
