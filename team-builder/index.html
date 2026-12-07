@@ -2,7 +2,7 @@
 <html lang="en"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Velocity Team Builder</title>
-<meta name="claude:search" content="A drag-and-drop team builder board for a youth soccer club. Coaches enter a club passcode, no account needed. Upload a player list from a CSV, Excel file or pasted text, then drag players from the player pool into MLS, NAL and Burgundy team columns. Works like a kanban board or roster draft board, with position counts, multi-select moves, undo and roster copy.">
+<meta name="claude:search" content="A drag-and-drop team builder board for a youth soccer club. Coaches enter a club passcode, no account needed. Upload a player list from a CSV, Excel file or pasted text, then drag players from the player pool into MLS, NAL, Burgundy and Grey team columns. Works like a kanban board or roster draft board, with position counts, multi-select moves, undo and roster copy.">
 <link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
 <style>
@@ -49,15 +49,16 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 </div>
 
 <style>
-.board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:0 max(3vw,14px) 40px;align-items:start}
+.board{display:grid;grid-template-columns:repeat(5,minmax(175px,1fr));gap:14px;padding:0 max(3vw,14px) 40px;align-items:start;overflow-x:auto}
 .col{background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:62vh;transition:box-shadow .15s,border-color .15s}
 .col.over{border-color:var(--sky);box-shadow:0 0 0 3px color-mix(in srgb,var(--sky) 35%,transparent)}
 .ch{padding:14px 14px 10px;border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
-.ch h2{font-size:30px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}.ch h2 span{font-size:30px;font-variant-numeric:tabular-nums}
+.ch h2{font-size:26px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}.ch h2 span{font-size:26px;flex:none;font-variant-numeric:tabular-nums}
 .ch p{margin:2px 0 0;font-size:13px;color:var(--mute)}
 .c-mls .ch{background:var(--navy);color:#fff}.c-mls .ch p{color:#b9c7e3}
 .c-nal .ch{background:#1f5aa6;color:#fff}.c-nal .ch p{color:#d2e3fa}
 .c-burgundy .ch{background:var(--bur);color:#fff}.c-burgundy .ch p{color:#f3c9d4}
+.c-grey .ch{background:#5b6472;color:#fff}.c-grey .ch p{color:#e3e6ea}
 .mix{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}.mix span{font-size:13px;font-weight:600;padding:1px 7px;border-radius:20px;background:color-mix(in srgb,currentColor 14%,transparent)}
 .list{padding:10px;display:flex;flex-direction:column;gap:7px;flex:1}
 .here{margin:0 10px 10px;background:var(--sky);border-color:var(--sky);color:#04213f}
@@ -74,12 +75,12 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .tag.p-GK{border-left-color:#e0a100}.tag.p-DEF{border-left-color:#1f5aa6}.tag.p-MID{border-left-color:#2a9d6a}.tag.p-FWD{border-left-color:#c8324f}
 .tag.on{outline:3px solid var(--sky);outline-offset:-1px;background:color-mix(in srgb,var(--sky) 12%,var(--tag))}
 .tag.dim{opacity:.28}.tag.dragging{opacity:.45}
-.nm{font-weight:600;overflow-wrap:anywhere}.meta{font-size:13px;color:var(--mute);grid-column:1}
-.ta{grid-row:1/3;grid-column:2;display:flex;gap:4px;align-items:center}
-.ta select{font-size:14px;padding:4px 2px;border:1px solid var(--line);border-radius:6px;background:var(--panel);min-height:36px;max-width:96px}
+.nm{font-weight:600;overflow-wrap:break-word}.meta{font-size:13px;color:var(--mute);grid-column:1/-1}
+.ta{grid-row:1;grid-column:2;display:flex;gap:2px;align-items:start}
+.ta select{display:none}@media(max-width:600px){.ta select{display:block}}
+.ta select{font-size:14px;padding:4px 2px;border:1px solid var(--line);border-radius:6px;background:var(--panel);min-height:36px;max-width:92px}
 .x{min-height:36px;padding:2px 9px;border:0;background:transparent;color:var(--mute);font-size:18px}
 .x:hover{color:var(--bur)}
-@media(max-width:1100px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}.col{min-height:40vh}}
 @media(max-width:600px){.board{grid-template-columns:minmax(0,1fr)}.top h1{font-size:30px}.col{min-height:0}.list{min-height:80px}}
 </style>
 
@@ -99,7 +100,7 @@ label{font-size:14px;font-weight:600;display:block}
 .toast.show{opacity:1}
 </style>
 <dialog id="dUp"><h3>Upload players</h3>
-  <p>Choose a CSV or Excel file, or paste rows copied from a spreadsheet. A header row with columns like <b>Name</b> (or First / Last), <b>Position</b>, <b>Birth year</b> and <b>Notes</b> is picked up automatically; without one, the first column is the name. A <b>Team</b> column with MLS, NAL or Burgundy places players straight onto that team. Names already on the board are skipped.</p>
+  <p>Choose a CSV or Excel file, or paste rows copied from a spreadsheet. A header row with columns like <b>Name</b> (or First / Last), <b>Position</b>, <b>Birth year</b> and <b>Notes</b> is picked up automatically; without one, the first column is the name. A <b>Team</b> column with MLS, NAL, Burgundy or Grey places players straight onto that team. Names already on the board are skipped.</p>
   <input type="file" id="file" accept=".csv,.tsv,.txt,.xlsx,.xls">
   <p style="margin:10px 0 4px">or paste:</p>
   <textarea id="paste" placeholder="Name, Position, Birth year, Notes&#10;Jordan Price, MID, 2012, strong left foot"></textarea>
@@ -131,7 +132,7 @@ label{font-size:14px;font-weight:600;display:block}
 
 <script>
 {
-const TEAMS=[{id:'pool',name:'Player pool',sub:'Not placed yet'},{id:'mls',name:'MLS',sub:'MLS NEXT'},{id:'nal',name:'NAL',sub:'National Academy League'},{id:'burgundy',name:'Burgundy',sub:'Burgundy team'}];
+const TEAMS=[{id:'pool',name:'Player pool',sub:'Not placed yet'},{id:'mls',name:'MLS',sub:'MLS NEXT'},{id:'nal',name:'NAL',sub:'National Academy League'},{id:'burgundy',name:'Burgundy',sub:'Burgundy team'},{id:'grey',name:'Grey',sub:'Grey team'}];
 const TID=new Set(TEAMS.map(t=>t.id));
 const $=s=>document.getElementById(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
@@ -218,7 +219,7 @@ function toPlayers(rows){
       iP=find(/pos/),iY=find(/birth|year|dob|age group|^yob$|^by$/),iT=find(/^team|placement|assign/),iO=find(/note|comment/);
   const hasHead=[iN,iF,iL,iP,iY,iO].some(i=>i>=0);
   const body=hasHead?rows.slice(1):rows;if(!hasHead)iN=0;
-  const team=v=>{v=String(v||'').toLowerCase();return/mls/.test(v)?'mls':/nal/.test(v)?'nal':/burg/.test(v)?'burgundy':'pool'};
+  const team=v=>{v=String(v||'').toLowerCase();return/mls/.test(v)?'mls':/nal/.test(v)?'nal':/burg/.test(v)?'burgundy':/gr[ae]y/.test(v)?'grey':'pool'};
   const yr=v=>{v=String(v??'').trim();const m=v.match(/(19|20)\d\d/);return m?m[0]:v};
   return body.map(r=>{const g=i=>i>=0?String(r[i]??'').trim():'';
     const name=iN>=0?g(iN):[g(iF),g(iL)].filter(Boolean).join(' ');
