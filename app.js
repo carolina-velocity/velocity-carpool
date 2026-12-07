@@ -36,8 +36,8 @@ let CLUB = null, isOwner = false, adminClubs = [], clubsAll = [];
 let me = null, fam = null, teams = [], isAdmin = false, isPro = false, managed = [], chatSub = null, alertSub = null, cleanups = [];
 const store = { get: k => { try { return localStorage.getItem(k); } catch { return null; } }, set: (k, v) => { try { localStorage.setItem(k, v); } catch {} } };
 
-const TT = { slug: null, name: 'Teamtrek', short_name: 'Teamtrek', motto: 'Share the drive', logo_url: 'teamtrek.png', color_primary: '#0e7c86', color_dark: '#0f2740', color_accent: '#f2b632' };
-const appName = () => CLUB ? `${CLUB.short_name} Carpool` : 'Teamtrek';
+const TT = { slug: null, name: 'Squadpool', short_name: 'Squadpool', motto: 'Share the drive', logo_url: 'teamtrek.png', color_primary: '#0e7c86', color_dark: '#0f2740', color_accent: '#f2b632' };
+const appName = () => CLUB ? `${CLUB.short_name} Carpool` : 'Squadpool';
 const clubName = () => CLUB?.name || 'your club';
 function applyBrand(c) {
   const b = c || TT, r = document.documentElement.style;
@@ -45,10 +45,10 @@ function applyBrand(c) {
   r.setProperty('--acc', `light-dark(${b.color_primary}, color-mix(in srgb, ${b.color_primary} 45%, white))`);
   r.setProperty('--gold', `light-dark(color-mix(in srgb, ${b.color_accent} 70%, black), ${b.color_accent})`);
   const logo = b.logo_url || 'teamtrek.png'; $('#brandLogo').src = logo; $('#brandLogo').alt = b.name + ' logo';
-  $('#brandName').textContent = c ? `${c.short_name} Carpool` : 'Teamtrek'; $('#brandMotto').textContent = c ? (c.motto || 'Powered by Teamtrek') : 'Share the drive';
-  document.title = c ? `${c.short_name} Carpool · Teamtrek` : 'Teamtrek · Share the drive';
+  $('#brandName').textContent = c ? `${c.short_name} Carpool` : 'Squadpool'; $('#brandMotto').textContent = c ? (c.motto || 'Powered by Squadpool') : 'Share the drive';
+  document.title = c ? `${c.short_name} Carpool · Squadpool` : 'Squadpool · Share the drive';
   document.querySelector('meta[name=theme-color]').content = b.color_dark;
-  document.querySelector('meta[name=apple-mobile-web-app-title]').content = c ? `${c.short_name} Carpool` : 'Teamtrek';
+  document.querySelector('meta[name=apple-mobile-web-app-title]').content = c ? `${c.short_name} Carpool` : 'Squadpool';
   document.querySelector('link[rel=apple-touch-icon]').href = c?.logo_url || 'tt-192.png';
 }
 function toast(m) { const t = $('#toast'); t.textContent = m; t.classList.add('on'); clearTimeout(toast.t); toast.t = setTimeout(() => t.classList.remove('on'), 3500); }
@@ -65,7 +65,7 @@ const proTag = '<span class="tag pro">PRO</span>';
 
 // ---------------- boot & routing ----------------
 async function boot() {
-  if (!window.__sbMock && (!CFG.supabaseUrl || !CFG.supabaseAnonKey || /PASTE/.test(CFG.supabaseAnonKey))) { app.innerHTML = '<div class="card"><h2>Almost ready</h2><p class="sub">This copy of Teamtrek isn’t connected to its database yet. Add the Supabase URL and anon key to <code>config.js</code>.</p></div>'; return; }
+  if (!window.__sbMock && (!CFG.supabaseUrl || !CFG.supabaseAnonKey || /PASTE/.test(CFG.supabaseAnonKey))) { app.innerHTML = '<div class="card"><h2>Almost ready</h2><p class="sub">This copy of Squadpool isn’t connected to its database yet. Add the Supabase URL and anon key to <code>config.js</code>.</p></div>'; return; }
   const qp = new URLSearchParams(location.search).get('club'); if (qp) store.set('tt-club', qp.toLowerCase());
   const { data } = await sb.auth.getSession();
   me = data.session?.user || null;
@@ -82,7 +82,7 @@ async function loadMe() {
   const want = store.get('tt-club');
   CLUB = clubsAll.find(c => c.id === teams[0]?.club_id) || clubsAll.find(c => adminClubs.includes(c.id) && (!want || c.slug === want)) || clubsAll.find(c => adminClubs.includes(c.id)) || clubsAll.find(c => c.slug === want && !isOwner) || null;
   isPro = !!CLUB?.pro; applyBrand(CLUB);
-  $('#adminLink').hidden = !(isAdmin || isOwner); $('#adminLink').textContent = isAdmin ? 'Admin' : 'Teamtrek';
+  $('#adminLink').hidden = !(isAdmin || isOwner); $('#adminLink').textContent = isAdmin ? 'Admin' : 'Squadpool';
   if (fam && !alertSub) alertSub = sb.channel('alerts-' + me.id).on('postgres_changes', { event: 'INSERT', schema: 'public', table: 'notifications', filter: `family_id=eq.${me.id}` }, p => {
     const n = p.new; if (n.kind === 'chat' && location.hash === '#carpools/' + n.ref) { markRead({ kind: 'chat', ref: n.ref }); return; }
     toast(n.title); refreshBadge(); if (location.hash === '#alerts') renderAlerts(); }).subscribe();
@@ -139,7 +139,7 @@ async function markRead(by) {
   if (by?.kind) q = q.eq('kind', by.kind); if (by?.ref) q = q.eq('ref', by.ref); if (by?.id) q = q.eq('id', by.id);
   await q; refreshBadge();
 }
-const proLocked = (what, why) => { app.innerHTML = `<section class="card">${proTag}<h2 style="margin-top:6px">${esc(what)}</h2><p class="sub">${esc(why || '')} This is part of Teamtrek Pro. Ask your club to turn Pro on for your families.</p><a class="btn" href="#home">Back to Home</a></section>`; };
+const proLocked = (what, why) => { app.innerHTML = `<section class="card">${proTag}<h2 style="margin-top:6px">${esc(what)}</h2><p class="sub">${esc(why || '')} This is part of Squadpool Pro. Ask your club to turn Pro on for your families.</p><a class="btn" href="#home">Back to Home</a></section>`; };
 
 // ---------------- sign in ----------------
 async function renderLogin() {
@@ -147,7 +147,7 @@ async function renderLogin() {
   if (want && CLUB?.slug !== want) { const { data } = await sb.rpc('club_public', { club_slug: want }); CLUB = data?.[0] || null; }
   applyBrand(CLUB);
   app.innerHTML = `
-  <section class="hero crest"><img src="${esc(CLUB?.logo_url || 'teamtrek.png')}" alt="${esc((CLUB?.name || 'Teamtrek') + ' logo')}"><div><h1>${esc(appName())}</h1><div class="motto">${esc(CLUB?.motto || (CLUB ? 'Powered by Teamtrek' : 'Share the drive'))}</div><p>${CLUB ? `Share the drive to practices and games with ${esc(CLUB.name)} families on your team.` : 'Families on the same team sharing rides to practices and games.'}</p></div></section>
+  <section class="hero crest"><img src="${esc(CLUB?.logo_url || 'teamtrek.png')}" alt="${esc((CLUB?.name || 'Squadpool') + ' logo')}"><div><h1>${esc(appName())}</h1><div class="motto">${esc(CLUB?.motto || (CLUB ? 'Powered by Squadpool' : 'Share the drive'))}</div><p>${CLUB ? `Share the drive to practices and games with ${esc(CLUB.name)} families on your team.` : 'Families on the same team sharing rides to practices and games.'}</p></div></section>
   <section class="card"><h2>Sign in</h2><p class="sub">Enter your email and we’ll send you a sign-in link. No password needed.</p>
   <form id="f"><label for="em">Email</label><input type="email" id="em" autocomplete="email" required placeholder="you@example.com">
   <div class="actions"><button class="btn pri wide" id="go">Email me a sign-in link</button></div><p class="err" id="err" hidden></p></form></section>
@@ -185,7 +185,7 @@ function familyForm(f = {}) {
   <label id="nl">Nights you’d like to carpool</label><div class="chips" role="group" aria-labelledby="nl" id="nights">${NIGHTS.map(n => `<button type="button" class="chip" data-n="${n}" aria-pressed="${nights.has(n)}">${n}</button>`).join('')}</div>
   <label for="ph">Mobile number <small style="font-weight:400">(optional, only shared with families you ride with)</small></label><input type="tel" id="ph" autocomplete="tel" maxlength="20" value="${esc(f.phone)}">
   <label for="nt">Note for other families <small style="font-weight:400">(optional)</small></label><textarea id="nt" maxlength="160" placeholder="e.g. We leave Holly Springs at 4:45; can drive Thursdays">${esc(f.note)}</textarea>
-  <label class="check"><input type="checkbox" id="ag" ${f.agreed_at ? 'checked' : ''} required> I understand rides are arranged between families. ${esc(clubName())} and Teamtrek provide this app only and do not arrange, screen or insure drivers.</label>
+  <label class="check"><input type="checkbox" id="ag" ${f.agreed_at ? 'checked' : ''} required> I understand rides are arranged between families. ${esc(clubName())} and Squadpool provide this app only and do not arrange, screen or insure drivers.</label>
   <div class="actions"><button class="btn pri" id="sv">${f.id ? 'Save changes' : 'Continue'}</button></div><p class="err" id="err" hidden></p></form>`;
 }
 function wireFamilyForm(done) {
@@ -600,7 +600,7 @@ function renderProfile() {
    ${ck('app_requests', 'Teammates asking for a ride or offering seats')}
    ${ck('app_updates', 'Updates on my rides and carpools (a driver said yes, a ride changed, a carpool request)')}
    ${ck('app_chat', 'New carpool chat messages')}
-   <div class="actions"><button class="btn pri" id="nsave">Save notifications</button></div>` : '<p class="sub">Choose which reminders and alerts you get. Part of Teamtrek Pro; ask your club to turn it on.</p>'}</section>
+   <div class="actions"><button class="btn pri" id="nsave">Save notifications</button></div>` : '<p class="sub">Choose which reminders and alerts you get. Part of Squadpool Pro; ask your club to turn it on.</p>'}</section>
   <section class="card" id="tm-card"><h2>Your teams</h2><div class="list">${teams.map(t => `<div class="item"><div><h3>${esc(t.name)}</h3><div class="meta">Coach ${esc(t.coach || '')}${t.player_first_name ? ' · ' + esc(t.player_first_name) : ''}${managed.includes(t.id) ? ' · <b>you’re the team manager</b>' : ''}</div></div><div class="actions" style="margin:0">${managed.includes(t.id) ? `<a class="btn sm pri" href="#schedule/${esc(t.id)}">Manage games</a>` : ''}<button class="btn sm" data-leave="${esc(t.id)}">Leave</button></div></div>`).join('')}</div>
   <div class="actions"><a class="btn" href="#join">Join another team</a></div></section>
   <section class="card"><div class="row-between"><div><h3>Ride history ${isPro ? proTag : ''}</h3><p class="sub" style="margin:2px 0 0">Drives you gave, rides you got, miles driven.</p></div><a class="btn sm" href="#history">Open</a></div></section>
@@ -627,7 +627,7 @@ function renderProfile() {
 function renderHelp() {
   const qa = [
     ['Getting started', [
-      ['What is this app?', `${esc(appName())} is ${esc(clubName())}’s carpool app, powered by Teamtrek, for sharing rides to practices and games. It’s free for families and only families on your team can see you.`],
+      ['What is this app?', `${esc(appName())} is ${esc(clubName())}’s carpool app, powered by Squadpool, for sharing rides to practices and games. It’s free for families and only families on your team can see you.`],
       ['How do I join my team?', 'Use the 6-character team code from your coach or the club email. Players on more than one team? Join each team from <b>Family → Join another team</b>. Practices for every player show together on Home.'],
       ['Can I put the app on my phone’s home screen?', 'Yes. iPhone: open the app in Safari, tap the Share button, then <b>Add to Home Screen</b>. Android: tap the ⋮ menu in Chrome, then <b>Add to Home screen</b>.']]],
     ['Getting a ride', [
@@ -654,7 +654,7 @@ function renderHelp() {
       ['Where is my ride history?', '<b>Family → Ride history</b> shows the drives you gave, the rides your players got and miles driven.']]],
     ['Privacy and safety', [
       ['Who can see my address and phone?', 'Only families you ride with: your carpool, or the one family on a single ride. Everyone else on your team sees your family name, town and about how far away you live.'],
-      ['Does the club check drivers?', 'No. Rides are arranged between families, and ${esc(clubName())} and Teamtrek provide the app only. Ride with families you know and are comfortable with, and follow car seat and booster rules.'],
+      ['Does the club check drivers?', 'No. Rides are arranged between families, and ${esc(clubName())} and Squadpool provide the app only. Ride with families you know and are comfortable with, and follow car seat and booster rules.'],
       ['How do I leave?', '<b>Family → Remove my family from the app</b> deletes your family, requests and messages.']]]];
   app.innerHTML = `<p><a href="#home" class="meta">← Back</a></p><section class="card"><h1>Help</h1><p class="sub">Quick answers about ${esc(appName())}. Tap a question to open it.</p></section>
   ${qa.map(([h, list]) => `<section class="card"><h2>${esc(h)}</h2>${list.map(([q, a]) => `<details class="faq"><summary>${esc(q)}</summary><p>${a}</p></details>`).join('')}</section>`).join('')}`;
@@ -775,7 +775,7 @@ async function renderSchedule(teamId) {
   };
 }
 
-// ---------------- Teamtrek owner dashboard: every club, numbers only ----------------
+// ---------------- Squadpool owner dashboard: every club, numbers only ----------------
 const familyLink = slug => location.origin + location.pathname + '?club=' + encodeURIComponent(slug);
 const slugify = s => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 30);
 // ---- logo upload and colors picked from the logo ----
@@ -831,7 +831,7 @@ function clubForm(c = {}, { admin = false } = {}) {
    <label>Colors</label>
    <div class="colors"><label>Main<input type="color" name="color_primary" value="${esc(c.color_primary || '#1f4e79')}"></label><label>Dark<input type="color" name="color_dark" value="${esc(c.color_dark || '#0f2740')}"></label><label>Accent<input type="color" name="color_accent" value="${esc(c.color_accent || '#f2b632')}"></label></div>
    <p class="meta" data-contrast style="margin:6px 0 0"></p>
-   <div class="preview" aria-hidden="true"><img alt="" src="${esc(c.logo_url || 'teamtrek.png')}"><span><b>${esc(c.short_name || 'Club')} Carpool</b><small>${esc(c.motto || 'Powered by Teamtrek')}</small></span><i class="pv-btn">Need a ride</i></div>
+   <div class="preview" aria-hidden="true"><img alt="" src="${esc(c.logo_url || 'teamtrek.png')}"><span><b>${esc(c.short_name || 'Club')} Carpool</b><small>${esc(c.motto || 'Powered by Squadpool')}</small></span><i class="pv-btn">Need a ride</i></div>
    ${admin ? '' : isNew ? `<label>Club admin’s email <small style="font-weight:400">(they sign in with this and run their club)</small><input type="email" name="contact_email" required placeholder="director@club.org"></label>
    <label class="check" style="color:var(--ink)"><input type="checkbox" name="pro"> Start them on Pro</label>` : `<label>Main contact email<input type="email" name="contact_email" value="${esc(c.contact_email)}"></label>`}
    <div class="actions"><button class="btn pri">${isNew ? 'Create club' : 'Save changes'}</button>${admin ? '' : '<button type="button" class="btn" data-closeform>Cancel</button>'}</div></form>`;
@@ -840,7 +840,7 @@ function wirePreview(f, short) {
   const pv = f.querySelector('.preview'), v = n => f.querySelector(`[name=${n}]`)?.value || '';
   const upd = () => {
     pv.style.background = v('color_dark'); pv.style.borderColor = v('color_accent'); pv.querySelector('b').textContent = (v('short_name') || short || 'Club') + ' Carpool';
-    pv.querySelector('small').textContent = v('motto') || 'Powered by Teamtrek'; pv.querySelector('small').style.color = v('color_accent');
+    pv.querySelector('small').textContent = v('motto') || 'Powered by Squadpool'; pv.querySelector('small').style.color = v('color_accent');
     pv.querySelector('.pv-btn').style.background = v('color_primary');
     const l = v('logo_url'), src = /^https:\/\//.test(l) || l === 'crest.png' ? l : 'teamtrek.png'; pv.querySelector('img').src = src; f.querySelector('[data-logoimg]').src = src;
     const low = [['color_primary', 'Main'], ['color_dark', 'Dark']].filter(([k]) => contrastWhite(fromHex(v(k))) < 4.5).map(([, n]) => n);
@@ -859,11 +859,11 @@ function wirePreview(f, short) {
   upd();
 }
 async function renderOwner() {
-  if (!isOwner) { app.innerHTML = '<div class="card"><p class="err">Only Teamtrek owners can open this.</p></div>'; return; }
+  if (!isOwner) { app.innerHTML = '<div class="card"><p class="err">Only Squadpool owners can open this.</p></div>'; return; }
   applyBrand(null);
   const { data, error } = await sb.rpc('owner_clubs'); if (error) throw error;
   const clubs = data || [], act = clubs.filter(c => c.status === 'active'), sum = k => clubs.reduce((n, c) => n + Number(c[k] || 0), 0);
-  app.innerHTML = `<section class="hero tt"><div class="row-between"><div><h1>Teamtrek dashboard</h1><p>Every club on Teamtrek. You see numbers and settings, never families’ names, addresses or kids.</p></div><img src="teamtrek.png" alt="" class="tt-mark"></div></section>
+  app.innerHTML = `<section class="hero tt"><div class="row-between"><div><h1>Squadpool dashboard</h1><p>Every club on Squadpool. You see numbers and settings, never families’ names, addresses or kids.</p></div><img src="teamtrek.png" alt="" class="tt-mark"></div></section>
   ${isAdmin ? '<p><a class="meta" href="#admin">← Your club admin</a></p>' : ''}
   <div class="stats four"><div><b>${act.length}</b><span>active club${act.length === 1 ? '' : 's'}</span></div><div><b>${sum('families')}</b><span>families</span></div><div><b>${sum('teams')}</b><span>teams</span></div><div><b>${sum('rides_30d')}</b><span>rides, last 30 days</span></div></div>
   <section class="card"><div class="row-between"><h2>Clubs</h2><button class="btn pri" id="newClub">+ Add a club</button></div><div id="clubNew"></div>
@@ -915,7 +915,7 @@ async function renderAdmin() {
   const byName = Object.fromEntries((ts || []).map(t => [normName(t.name), t.id]));
   app.innerHTML = `<section class="card club-head"><div class="row-icon2"><img src="${esc(C.logo_url || 'teamtrek.png')}" alt="" class="club-logo"><div><div class="kicker">Club admin</div><h1>${esc(C.name || 'Your club')}</h1></div></div>
    ${adminClubs.length > 1 ? `<label for="aclub">Club</label><select id="aclub">${adminClubs.map(id => `<option value="${id}" ${id === club ? 'selected' : ''}>${esc(clubsAll.find(c => c.id === id)?.name || id)}</option>`).join('')}</select>` : ''}
-   <div class="actions">${isOwner ? '<a class="btn sm" href="#owner">Teamtrek dashboard</a>' : ''}${C.slug ? `<button class="btn sm" id="copyFam">Copy family link</button>` : ''}</div></section>
+   <div class="actions">${isOwner ? '<a class="btn sm" href="#owner">Squadpool dashboard</a>' : ''}${C.slug ? `<button class="btn sm" id="copyFam">Copy family link</button>` : ''}</div></section>
   <nav class="jump" aria-label="On this page"><a href="#" data-jump="a-teams">Teams &amp; codes</a><a href="#" data-jump="a-imp">Practices &amp; games</a><a href="#" data-jump="a-tm">Team managers</a><a href="#" data-jump="a-parks">Parks</a><a href="#" data-jump="a-look">Look</a><a href="#" data-jump="a-pro">Pro</a></nav>
   
   <section class="card" id="a-teams"><h2>Teams &amp; join codes</h2><p class="sub">${total} team sign-ups · share each code with that team’s coach or families. Make a new code if one gets shared too widely.</p>
@@ -928,8 +928,8 @@ async function renderAdmin() {
   <section class="card" id="a-tm"><h2>Team managers</h2><p class="sub">Parents who can add, change and cancel <b>games</b> for their own team (not practices). They see <b>Manage games</b> on their Family tab.</p>
    <label for="tmTeam">Team</label><select id="tmTeam"><option value="">Choose a team…</option>${(ts || []).map(t => `<option value="${esc(t.id)}">${esc(t.name)}</option>`).join('')}</select><div id="tmBox"></div></section>
   <section class="card" id="a-look"><h2>Your club’s look</h2><p class="sub">Your logo, colors and motto show for every family in your club.</p>${clubForm(C, { admin: true })}</section>
-  <section class="card" id="a-pro"><h2>Teamtrek Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats, carpools and games are always included.</p>
-  <p><b>${C.pro ? `Pro is ON for all ${esc(C.short_name || '')} families.` : 'Your club is on the free plan.'}</b></p><p class="meta">Your plan is managed by Teamtrek.</p></section>
+  <section class="card" id="a-pro"><h2>Squadpool Pro ${proTag}</h2><p class="sub">Pro adds ride history, notification settings and live trips for every family in the club. Chat, ride requests, open seats, carpools and games are always included.</p>
+  <p><b>${C.pro ? `Pro is ON for all ${esc(C.short_name || '')} families.` : 'Your club is on the free plan.'}</b></p><p class="meta">Your plan is managed by Squadpool.</p></section>
   <section class="card" id="a-parks"><h2>Parks</h2><p class="sub">Used for drive-time estimates and drivers’ routes. Field names in the schedule are matched by park name (e.g. “Middle Creek 2” → Middle Creek).</p>
   <div class="list">${(parks || []).map(p => `<div class="item"><div><h3>${esc(p.name)}</h3><div class="meta">${esc(p.address)} · ${p.lat ? `on the map (${esc(p.lat)}, ${esc(p.lng)})` : '<b>not on the map yet</b>'}</div>
     <div class="send"><input type="text" data-ll="${esc(p.key)}" placeholder="Paste location from Google Maps, e.g. 35.6653, -78.7634" aria-label="Location for ${esc(p.name)}"><button class="btn sm" data-llsave="${esc(p.key)}">Save</button></div></div></div>`).join('')}</div>
