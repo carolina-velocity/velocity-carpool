@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Velocity Team Builder</title>
+<meta name="claude:search" content="A drag-and-drop team builder board for a youth soccer club. Coaches enter a club passcode, no account needed. Upload a player list from a CSV, Excel file or pasted text, then drag players from the player pool into MLS, NAL and Burgundy team columns. Works like a kanban board or roster draft board, with position counts, multi-select moves, undo and roster copy.">
+<link rel="preconnect" href="https://fonts.googleapis.com"><link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Barlow+Condensed:wght@600;700&family=Barlow:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+/* VOICE: a coach's working tool on game-week night: quick, sure, no fuss.
+   IDEA: the magnetic roster board in a club office, player tags slid between team columns.
+   PICTURE: the board itself, four full-height columns of player tags, filling the first screen.
+   COLOUR and TYPE: burgundy lead, deep navy support, sharp sky-blue accent; Barlow Condensed headings, Barlow body.
+   LAYOUT: slim toolbar, then the board; stacks to one column under 760px with a move menu on every tag. */
+:root{color-scheme:light dark;--bg:light-dark(#f3f1ef,#14161b);--panel:light-dark(#ffffff,#1d2028);--ink:light-dark(#191c24,#eceef3);--mute:light-dark(#5d6372,#9ba1b0);--line:light-dark(#dcd8d4,#2e323d);--bur:#7a1f35;--bur2:light-dark(#f6e8ec,#3a1a23);--navy:#10223f;--sky:#3aa0ff;--tag:light-dark(#ffffff,#252a35)}
+:root[data-theme=light]{color-scheme:light}:root[data-theme=dark]{color-scheme:dark}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 Barlow,system-ui,sans-serif;overflow-x:clip}
+h1,h2,h3{font-family:"Barlow Condensed",Barlow,sans-serif;margin:0;line-height:1.05;letter-spacing:.2px}
+button,select,input,textarea{font:inherit;color:inherit}
+button{cursor:pointer;border-radius:8px;border:1px solid var(--line);background:var(--panel);padding:9px 14px;min-height:44px;font-weight:600}
+button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-visible,.tag:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+.pri{background:var(--bur);border-color:var(--bur);color:#fff}
+@media (prefers-reduced-motion:reduce){*,*::before,*::after{animation:none!important;transition:none!important}}
+</style></head><body>
+
+<style>
+.top{background:var(--navy);color:#fff;padding:16px max(3vw,14px);display:flex;flex-wrap:wrap;gap:12px 20px;align-items:center;border-bottom:5px solid var(--bur)}
+.top h1{font-size:34px}.top h1 b{color:#ff8fa8;font-weight:700}
+.st{font-size:14px;color:#c9d6ee;flex:1 1 220px}.st i{display:inline-block;width:9px;height:9px;border-radius:50%;background:#8a93a6;margin-right:6px;vertical-align:1px}.st.live i{background:#39d98a}
+.tools{display:flex;flex-wrap:wrap;gap:8px}.top button{background:#1c3460;border-color:#2c4a80;color:#fff}.top .pri{background:var(--bur);border-color:#a3324f}
+.bar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:12px max(3vw,14px)}
+.bar input[type=search]{flex:1 1 220px;max-width:360px;padding:10px 12px;border:1px solid var(--line);border-radius:8px;background:var(--panel);font-size:16px;min-height:44px}
+.sel{font-size:14px;color:var(--mute)}.sel b{color:var(--ink)}
+</style>
+<header class="top">
+  <h1>Velocity <b>Team Builder</b></h1>
+  <div class="st" id="st"><i></i>Connecting…</div>
+  <div class="tools">
+    <button class="pri" id="bUp">Upload players</button>
+    <button id="bAdd">Add one</button>
+    <button id="bCopy">Copy rosters</button>
+    <button id="bMore" aria-haspopup="true">More</button>
+  </div>
+</header>
+<div class="bar">
+  <input type="search" id="q" placeholder="Search players, positions, notes" aria-label="Search players">
+  <button id="bUndo" disabled>Undo</button>
+  <span class="sel" id="sel"></span>
+</div>
+
+<style>
+.board{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:14px;padding:0 max(3vw,14px) 40px;align-items:start}
+.col{background:var(--panel);border:1px solid var(--line);border-radius:12px;display:flex;flex-direction:column;min-height:62vh;transition:box-shadow .15s,border-color .15s}
+.col.over{border-color:var(--sky);box-shadow:0 0 0 3px color-mix(in srgb,var(--sky) 35%,transparent)}
+.ch{padding:14px 14px 10px;border-bottom:1px solid var(--line);border-radius:12px 12px 0 0}
+.ch h2{font-size:30px;display:flex;justify-content:space-between;align-items:baseline;gap:8px}.ch h2 span{font-size:30px;font-variant-numeric:tabular-nums}
+.ch p{margin:2px 0 0;font-size:13px;color:var(--mute)}
+.c-mls .ch{background:var(--navy);color:#fff}.c-mls .ch p{color:#b9c7e3}
+.c-nal .ch{background:#1f5aa6;color:#fff}.c-nal .ch p{color:#d2e3fa}
+.c-burgundy .ch{background:var(--bur);color:#fff}.c-burgundy .ch p{color:#f3c9d4}
+.mix{display:flex;flex-wrap:wrap;gap:4px;margin-top:8px}.mix span{font-size:13px;font-weight:600;padding:1px 7px;border-radius:20px;background:color-mix(in srgb,currentColor 14%,transparent)}
+.list{padding:10px;display:flex;flex-direction:column;gap:7px;flex:1}
+.here{margin:0 10px 10px;background:var(--sky);border-color:var(--sky);color:#04213f}
+.empty{font-size:14px;color:var(--mute);text-align:center;padding:26px 10px;border:2px dashed var(--line);border-radius:10px}
+.drop{border:2px dashed var(--line);border-radius:10px;padding:22px 14px;text-align:center;color:var(--mute);font-size:15px}
+.drop b{display:block;font-family:"Barlow Condensed";font-size:24px;color:var(--ink);margin-bottom:4px}
+.drop .row{display:flex;flex-wrap:wrap;gap:8px;justify-content:center;margin-top:12px}
+.drop small{display:block;margin-top:10px;font-size:13px}
+</style>
+<main class="board" id="board" aria-label="Team board"></main>
+
+<style>
+.tag{background:var(--tag);border:1px solid var(--line);border-left:5px solid #9aa1b0;border-radius:8px;padding:8px 8px 8px 10px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;cursor:grab;user-select:none;touch-action:manipulation}
+.tag.p-GK{border-left-color:#e0a100}.tag.p-DEF{border-left-color:#1f5aa6}.tag.p-MID{border-left-color:#2a9d6a}.tag.p-FWD{border-left-color:#c8324f}
+.tag.on{outline:3px solid var(--sky);outline-offset:-1px;background:color-mix(in srgb,var(--sky) 12%,var(--tag))}
+.tag.dim{opacity:.28}.tag.dragging{opacity:.45}
+.nm{font-weight:600;overflow-wrap:anywhere}.meta{font-size:13px;color:var(--mute);grid-column:1}
+.ta{grid-row:1/3;grid-column:2;display:flex;gap:4px;align-items:center}
+.ta select{font-size:14px;padding:4px 2px;border:1px solid var(--line);border-radius:6px;background:var(--panel);min-height:36px;max-width:96px}
+.x{min-height:36px;padding:2px 9px;border:0;background:transparent;color:var(--mute);font-size:18px}
+.x:hover{color:var(--bur)}
+@media(max-width:1100px){.board{grid-template-columns:repeat(2,minmax(0,1fr))}.col{min-height:40vh}}
+@media(max-width:600px){.board{grid-template-columns:minmax(0,1fr)}.top h1{font-size:30px}.col{min-height:0}.list{min-height:80px}}
+</style>
+
+<style>
+dialog{border:1px solid var(--line);border-radius:14px;background:var(--panel);color:var(--ink);padding:22px;width:min(560px,94vw)}
+dialog::backdrop{background:rgba(10,14,24,.55)}
+dialog h3{font-size:28px;margin-bottom:8px}
+dialog p{margin:0 0 10px;color:var(--mute);font-size:15px}
+dialog textarea,dialog input,dialog select{width:100%;border:1px solid var(--line);border-radius:8px;padding:10px;background:var(--bg);font-size:16px}
+dialog textarea{min-height:150px;font-family:ui-monospace,Menlo,monospace;font-size:14px}
+.acts{display:flex;flex-wrap:wrap;gap:8px;justify-content:flex-end;margin-top:14px}
+.g2{display:grid;grid-template-columns:minmax(0,2fr) minmax(0,1fr) minmax(0,1fr);gap:8px}
+label{font-size:14px;font-weight:600;display:block}
+.prev{font-size:14px;margin-top:8px;color:var(--ink)}
+.menu button{display:block;width:100%;text-align:left;margin-bottom:8px}
+.toast{position:fixed;left:50%;bottom:18px;transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;font-size:15px;opacity:0;pointer-events:none;transition:opacity .2s;max-width:92vw}
+.toast.show{opacity:1}
+</style>
+<dialog id="dUp"><h3>Upload players</h3>
+  <p>Choose a CSV or Excel file, or paste rows copied from a spreadsheet. A header row with columns like <b>Name</b> (or First / Last), <b>Position</b>, <b>Birth year</b> and <b>Notes</b> is picked up automatically; without one, the first column is the name. A <b>Team</b> column with MLS, NAL or Burgundy places players straight onto that team. Names already on the board are skipped.</p>
+  <input type="file" id="file" accept=".csv,.tsv,.txt,.xlsx,.xls">
+  <p style="margin:10px 0 4px">or paste:</p>
+  <textarea id="paste" placeholder="Name, Position, Birth year, Notes&#10;Jordan Price, MID, 2012, strong left foot"></textarea>
+  <div class="prev" id="prev"></div>
+  <div class="acts"><button id="upCancel">Cancel</button><button class="pri" id="upGo" disabled>Add players</button></div>
+</dialog>
+<dialog id="dAdd"><h3>Add a player</h3>
+  <form id="fAdd"><div class="g2">
+    <div><label for="aN">Name</label><input id="aN" required autocomplete="off"></div>
+    <div><label for="aP">Position</label><input id="aP" placeholder="MID"></div>
+    <div><label for="aY">Birth year</label><input id="aY" inputmode="numeric"></div></div>
+    <label for="aT" style="margin-top:10px">Notes</label><input id="aT" autocomplete="off">
+    <div class="acts"><button type="button" id="addCancel">Cancel</button><button class="pri" type="submit">Add to pool</button></div></form>
+</dialog>
+<dialog id="dMore" class="menu"><h3>More</h3>
+  <button id="mCsv">Copy as CSV (name, position, year, team)</button>
+  <button id="mReset">Send everyone back to the player pool</button>
+  <button id="mClear" style="color:var(--bur)">Remove all players…</button>
+  <button id="mLock">Lock this device (forget passcode)</button>
+  <div class="acts"><button id="moreClose">Close</button></div>
+</dialog>
+<dialog id="dConf"><h3 id="cfT">Are you sure?</h3><p id="cfP"></p>
+  <div class="acts"><button id="cfNo">Cancel</button><button class="pri" id="cfYes">Yes</button></div></dialog>
+<dialog id="dGate"><h3>Coach passcode</h3><p>Enter the passcode from the club to open the team board.</p>
+  <form id="fGate"><input id="gCode" type="password" autocomplete="current-password" aria-label="Passcode" required>
+  <p id="gErr" style="color:var(--bur);margin-top:8px;min-height:1.4em"></p>
+  <div class="acts"><button class="pri" type="submit">Open board</button></div></form></dialog>
+<div class="toast" id="toast" role="status"></div>
+
+<script>
+{
+const TEAMS=[{id:'pool',name:'Player pool',sub:'Not placed yet'},{id:'mls',name:'MLS',sub:'MLS NEXT'},{id:'nal',name:'NAL',sub:'National Academy League'},{id:'burgundy',name:'Burgundy',sub:'Burgundy team'}];
+const TID=new Set(TEAMS.map(t=>t.id));
+const $=s=>document.getElementById(s);
+const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let players=new Map(),live=false,readOnly=false,q='',sel=new Set(),undo=[],dragIds=null,code='',busy=0,lastErr=0;
+const SB='https://djfhkbmxiqcprsmwmbxk.supabase.co',KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRqZmhrYm14aXFjcHJzbXdtYnhrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4MzE0NzksImV4cCI6MjExMTQwNzQ3OX0.MLXSFSEQv5Fkhb57EKpxl6sEw1GSbwbA6WTkV6RcQlo';
+const LSC='velocity-teambuilder-code';
+async function api(fn,body){const r=await fetch(`${SB}/rest/v1/rpc/${fn}`,{method:'POST',headers:{apikey:KEY,Authorization:'Bearer '+KEY,'Content-Type':'application/json'},body:JSON.stringify({p_code:code,...body})});
+  if(r.status===401||r.status===403){const t=await r.text();if(/passcode/.test(t))throw{bad:true}}
+  if(!r.ok)throw{status:r.status,text:await r.text()};const t=await r.text();return t?JSON.parse(t):null}
+
+function grp(p){p=String(p||'').toUpperCase().trim();if(!p)return'';
+  if(/^(GK|G|GOALIE|KEEPER|GOALKEEPER)\b/.test(p))return'GK';
+  if(/^(D|DEF|CB|LB|RB|LWB|RWB|FB|DEFENDER|BACK)/.test(p))return'DEF';
+  if(/^(M|MID|CM|CDM|CAM|DM|AM|LM|RM|MIDFIELD)/.test(p))return'MID';
+  if(/^(F|FWD|ST|CF|W|LW|RW|STRIKER|FORWARD|WING|ATT)/.test(p))return'FWD';return''}
+const ORD={GK:0,DEF:1,MID:2,FWD:3,'':4};
+function toast(m){const t=$('toast');t.textContent=m;t.classList.add('show');clearTimeout(t._t);t._t=setTimeout(()=>t.classList.remove('show'),2600)}
+function status(t){const s=$('st');s.className='st'+(live&&!t?' live':'');
+  s.innerHTML='<i></i>'+esc(t||(live?'Live – coaches with the passcode see changes within a few seconds':'Connecting…'))}
+function saveLocal(){}
+function newId(){return'p'+Date.now().toString(36)+Math.random().toString(36).slice(2,8)}
+
+function write(fn,body){busy++;api(fn,body).catch(e=>{if(e&&e.bad){lock('That passcode no longer works. Ask the club for the new one.');return}
+    toast('A change did not save – check your connection.');refresh()}).finally(()=>{busy--})}
+
+function render(){
+  const ql=q.toLowerCase();
+  const by={};TEAMS.forEach(t=>by[t.id]=[]);
+  for(const p of players.values())(by[TID.has(p.team)?p.team:'pool']).push(p);
+  $('board').innerHTML=TEAMS.map(t=>{
+    const a=by[t.id].sort((x,y)=>ORD[grp(x.pos)]-ORD[grp(y.pos)]||String(x.name).localeCompare(String(y.name)));
+    const mix={GK:0,DEF:0,MID:0,FWD:0};a.forEach(p=>{const g=grp(p.pos);if(g)mix[g]++});
+    const nSel=[...sel].filter(id=>players.get(id)&&(players.get(id).team||'pool')!==t.id).length;
+    let body=a.map(p=>tag(p,ql)).join('');
+    if(!a.length)body=t.id==='pool'&&!players.size?`<div class="drop" id="dropzone"><b>Start with your player list</b>Drop a CSV or Excel file here, or upload / paste it.<div class="row"><button class="pri" data-act="up">Upload players</button><button data-act="sample">Try 12 sample players</button></div><small>Sample players are made up, for trying the board.</small></div>`:`<div class="empty">Drag players here</div>`;
+    return`<section class="col c-${t.id}" data-team="${t.id}"><div class="ch"><h2>${esc(t.name)}<span>${a.length}</span></h2><p>${esc(t.sub)}</p>${a.length?`<div class="mix">${Object.entries(mix).map(([k,v])=>`<span>${k} ${v}</span>`).join('')}</div>`:''}</div><div class="list">${body}</div>${nSel?`<button class="here" data-here="${t.id}">Move ${nSel} here</button>`:''}</section>`}).join('');
+  $('sel').innerHTML=sel.size?`<b>${sel.size} selected</b> – drag them, or tap “Move here” on a team. <button data-act="clearsel" style="min-height:36px;padding:4px 10px">Clear</button>`:(players.size?'Tip: tap players to select several, then move them together.':'');
+  $('bUndo').disabled=!undo.length;
+}
+function tag(p,ql){
+  const g=grp(p.pos),txt=[p.name,p.pos,p.year,p.notes].join(' ').toLowerCase();
+  const meta=[p.pos,p.year,p.notes].filter(Boolean).map(esc).join(' · ');
+  const opts=TEAMS.map(t=>`<option value="${t.id}"${(p.team||'pool')===t.id?' selected':''}>${t.id==='pool'?'Pool':esc(t.name)}</option>`).join('');
+  return`<div class="tag p-${g||'x'}${sel.has(p.id)?' on':''}${ql&&!txt.includes(ql)?' dim':''}" draggable="true" tabindex="0" data-id="${esc(p.id)}" aria-pressed="${sel.has(p.id)}"><span class="nm">${esc(p.name)}</span><span class="ta"><select aria-label="Move ${esc(p.name)} to" data-mv="${esc(p.id)}">${opts}</select><button class="x" data-rm="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">×</button></span>${meta?`<span class="meta">${meta}</span>`:''}</div>`}
+
+function move(ids,team,rec=true){
+  if(readOnly){toast('You can view this board but not change it.');sel.clear();render();return}
+  const ch=[];
+  for(const id of ids){const p=players.get(id);if(!p||(p.team||'pool')===team)continue;ch.push([id,p.team||'pool']);
+    players.set(id,{...p,team})}
+  if(ch.length)write('tb_move',{p_ids:ch.map(c=>c[0]),p_team:team});
+  if(ch.length&&rec){undo.push(ch);if(undo.length>50)undo.shift()}
+  sel.clear();render();
+  if(ch.length&&rec)toast(`${ch.length===1?players.get(ch[0][0]).name:ch.length+' players'} → ${TEAMS.find(t=>t.id===team).name}`)}
+function doUndo(){const ch=undo.pop();if(!ch)return;const g={};
+  for(const[id,team]of ch){const p=players.get(id);if(!p)continue;players.set(id,{...p,team});(g[team]=g[team]||[]).push(id)}
+  for(const t in g)write('tb_move',{p_ids:g[t],p_team:t});
+  render();toast('Undone')}
+function addPlayers(list){
+  if(readOnly){toast('You can view this board but not change it.');return}
+  const have=new Set([...players.values()].map(p=>String(p.name).toLowerCase().trim()));
+  let n=0,skip=0;const out=[];
+  for(const r of list){const k=r.name.toLowerCase().trim();if(!k)continue;if(have.has(k)){skip++;continue}have.add(k);
+    const id=newId(),p={name:r.name.trim(),pos:r.pos||'',year:r.year||'',notes:r.notes||'',team:TID.has(r.team)?r.team:'pool',added:Date.now()};
+    players.set(id,{id,...p});out.push({id,...p});n++}
+  if(out.length)write('tb_add',{p_players:out});
+  render();toast(`Added ${n} player${n===1?'':'s'}${skip?` · skipped ${skip} already on the board`:''}`)}
+function remove(ids){for(const id of ids){players.delete(id);sel.delete(id)}if(ids.length)write('tb_remove',{p_ids:ids});render()}
+
+/* ---------- parsing ---------- */
+function parseDelim(text){
+  const d=text.includes('\t')?'\t':(text.split('\n')[0].split(';').length>text.split('\n')[0].split(',').length?';':',');
+  const rows=[];let row=[],f='',inq=false;
+  for(let i=0;i<text.length;i++){const c=text[i];
+    if(inq){if(c==='"'){if(text[i+1]==='"'){f+='"';i++}else inq=false}else f+=c}
+    else if(c==='"')inq=true;else if(c===d){row.push(f);f=''}else if(c==='\n'||c==='\r'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(f);rows.push(row);row=[];f=''}else f+=c}
+  if(f||row.length){row.push(f);rows.push(row)}
+  return rows.filter(r=>r.some(x=>String(x).trim()))}
+function toPlayers(rows){
+  if(!rows.length)return[];
+  const h=rows[0].map(x=>String(x).toLowerCase().trim());
+  const find=re=>h.findIndex(x=>re.test(x));
+  let iN=find(/^(player|full)?\s*name$|^player$|athlete/),iF=find(/first/),iL=find(/last|surname/),
+      iP=find(/pos/),iY=find(/birth|year|dob|age group|^yob$|^by$/),iT=find(/^team|placement|assign/),iO=find(/note|comment/);
+  const hasHead=[iN,iF,iL,iP,iY,iO].some(i=>i>=0);
+  const body=hasHead?rows.slice(1):rows;if(!hasHead)iN=0;
+  const team=v=>{v=String(v||'').toLowerCase();return/mls/.test(v)?'mls':/nal/.test(v)?'nal':/burg/.test(v)?'burgundy':'pool'};
+  const yr=v=>{v=String(v??'').trim();const m=v.match(/(19|20)\d\d/);return m?m[0]:v};
+  return body.map(r=>{const g=i=>i>=0?String(r[i]??'').trim():'';
+    const name=iN>=0?g(iN):[g(iF),g(iL)].filter(Boolean).join(' ');
+    return{name,pos:g(iP),year:yr(g(iY)),notes:g(iO),team:iT>=0?team(g(iT)):'pool'}}).filter(p=>p.name)}
+let pending=[];
+function preview(list){pending=list;$('upGo').disabled=!list.length;
+  $('prev').textContent=list.length?`${list.length} player${list.length===1?'':'s'} found – e.g. ${list.slice(0,3).map(p=>p.name).join(', ')}`:'No players found yet.'}
+function loadXLSX(){return window.XLSX?Promise.resolve():new Promise((ok,no)=>{const s=document.createElement('script');s.src='https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js';s.onload=ok;s.onerror=no;document.head.appendChild(s)})}
+async function readFile(f){
+  if(/\.xlsx?$/i.test(f.name)){$('prev').textContent='Reading spreadsheet…';
+    try{await loadXLSX();const wb=XLSX.read(await f.arrayBuffer(),{type:'array'});const ws=wb.Sheets[wb.SheetNames[0]];
+      return toPlayers(XLSX.utils.sheet_to_json(ws,{header:1,raw:false,defval:''}))}catch(e){$('prev').textContent='Could not read that Excel file – try saving it as CSV.';return[]}}
+  return toPlayers(parseDelim(await f.text()))}
+
+/* ---------- events ---------- */
+const board=$('board');
+board.addEventListener('click',e=>{
+  const a=e.target.closest('[data-act]');if(a){if(a.dataset.act==='up')$('dUp').showModal();if(a.dataset.act==='sample')addPlayers(SAMPLE);return}
+  const h=e.target.closest('[data-here]');if(h){move([...sel],h.dataset.here);return}
+  const r=e.target.closest('[data-rm]');if(r){const p=players.get(r.dataset.rm);confirmBox('Remove player?',`Take ${p?p.name:'this player'} off the board?`,()=>remove([r.dataset.rm]));return}
+  if(e.target.closest('select'))return;
+  const t=e.target.closest('.tag');if(t){const id=t.dataset.id;sel.has(id)?sel.delete(id):sel.add(id);render()}});
+board.addEventListener('keydown',e=>{const t=e.target.closest('.tag');if(t&&(e.key===' '||e.key==='Enter')&&e.target===t){e.preventDefault();t.click()}});
+board.addEventListener('change',e=>{const s=e.target.closest('[data-mv]');if(s)move([s.dataset.mv],s.value)});
+board.addEventListener('dragstart',e=>{const t=e.target.closest('.tag');if(!t)return;const id=t.dataset.id;
+  dragIds=sel.has(id)?[...sel]:[id];e.dataTransfer.effectAllowed='move';try{e.dataTransfer.setData('text/plain',id)}catch(_){}
+  requestAnimationFrame(()=>dragIds.forEach(i=>{const el=board.querySelector(`.tag[data-id="${CSS.escape(i)}"]`);if(el)el.classList.add('dragging')}))});
+board.addEventListener('dragend',()=>{dragIds=null;board.querySelectorAll('.dragging,.over').forEach(el=>el.classList.remove('dragging','over'))});
+board.addEventListener('dragover',e=>{const c=e.target.closest('.col');if(!c)return;e.preventDefault();
+  board.querySelectorAll('.col.over').forEach(x=>x!==c&&x.classList.remove('over'));c.classList.add('over')});
+board.addEventListener('dragleave',e=>{const c=e.target.closest('.col');if(c&&!c.contains(e.relatedTarget))c.classList.remove('over')});
+board.addEventListener('drop',async e=>{const c=e.target.closest('.col');if(!c)return;e.preventDefault();c.classList.remove('over');
+  if(e.dataTransfer.files&&e.dataTransfer.files.length&&!dragIds){$('dUp').showModal();preview(await readFile(e.dataTransfer.files[0]));return}
+  if(dragIds)move(dragIds,c.dataset.team);dragIds=null});
+document.addEventListener('dragover',e=>{if(e.dataTransfer&&[...e.dataTransfer.types].includes('Files'))e.preventDefault()});
+
+$('q').addEventListener('input',e=>{q=e.target.value.trim();render()});
+$('bUndo').onclick=doUndo;
+$('sel').addEventListener('click',e=>{if(e.target.closest('[data-act=clearsel]')){sel.clear();render()}});
+document.addEventListener('keydown',e=>{if((e.ctrlKey||e.metaKey)&&e.key==='z'&&!/INPUT|TEXTAREA/.test(document.activeElement.tagName)){e.preventDefault();doUndo()}
+  if(e.key==='Escape'&&sel.size){sel.clear();render()}});
+
+$('bUp').onclick=()=>{$('file').value='';$('paste').value='';preview([]);$('prev').textContent='';$('dUp').showModal()};
+$('file').addEventListener('change',async e=>{const f=e.target.files[0];if(f)preview(await readFile(f))});
+$('paste').addEventListener('input',e=>preview(toPlayers(parseDelim(e.target.value))));
+$('upCancel').onclick=()=>$('dUp').close();
+$('upGo').onclick=()=>{$('dUp').close();addPlayers(pending);pending=[]};
+$('bAdd').onclick=()=>{$('fAdd').reset();$('dAdd').showModal();$('aN').focus()};
+$('addCancel').onclick=()=>$('dAdd').close();
+$('fAdd').addEventListener('submit',e=>{e.preventDefault();addPlayers([{name:$('aN').value,pos:$('aP').value.trim(),year:$('aY').value.trim(),notes:$('aT').value.trim()}]);$('dAdd').close()});
+$('bMore').onclick=()=>$('dMore').showModal();$('moreClose').onclick=()=>$('dMore').close();
+
+async function copy(text,msg){try{await navigator.clipboard.writeText(text);toast(msg)}catch(e){toast('Copy was blocked by the browser.')}}
+$('bCopy').onclick=()=>{const out=TEAMS.map(t=>{const a=[...players.values()].filter(p=>(p.team||'pool')===t.id).sort((x,y)=>ORD[grp(x.pos)]-ORD[grp(y.pos)]||x.name.localeCompare(y.name));
+  return`${t.name} (${a.length})\n`+(a.map((p,i)=>`${i+1}. ${p.name}${p.pos?' – '+p.pos:''}${p.year?' ('+p.year+')':''}`).join('\n')||'—')}).join('\n\n');copy(out,'Rosters copied')};
+$('mCsv').onclick=()=>{const c=v=>/[",\n]/.test(v=String(v??''))?'"'+v.replace(/"/g,'""')+'"':v;
+  const rows=[['Name','Position','Birth year','Notes','Team'],...[...players.values()].map(p=>[p.name,p.pos,p.year,p.notes,TEAMS.find(t=>t.id===(p.team||'pool')).name])];
+  copy(rows.map(r=>r.map(c).join(',')).join('\n'),'CSV copied – paste it into a sheet');$('dMore').close()};
+$('mReset').onclick=()=>{$('dMore').close();confirmBox('Reset the teams?','Every player goes back to the player pool. You can undo this.',()=>move([...players.keys()],'pool'))};
+$('mClear').onclick=()=>{$('dMore').close();confirmBox('Remove all players?',`This deletes all ${players.size} players from the board for everyone. It can’t be undone.`,()=>remove([...players.keys()]))};
+let cfFn=null;function confirmBox(t,p,fn){$('cfT').textContent=t;$('cfP').textContent=p;cfFn=fn;$('dConf').showModal()}
+$('cfNo').onclick=()=>$('dConf').close();$('cfYes').onclick=()=>{$('dConf').close();if(cfFn)cfFn();cfFn=null};
+
+const SAMPLE=[['Mateo Alvarez','GK',2012],['Owen Fisher','CB',2012],['Lucas Bennett','RB',2012],['Elijah Moore','CB',2013],['Caleb Wright','LB',2012],['Noah Kim','CDM',2012],['Isaiah Grant','CM',2013],['Gavin Torres','CAM',2012],['Henry Walsh','RW',2012],['Marcus Reid','ST',2012],['Ty Nakamura','LW',2013],['Jalen Brooks','GK',2013]].map(([name,pos,year])=>({name,pos,year:String(year),notes:'sample'}));
+
+/* ---------- start ---------- */
+async function refresh(){if(!code||busy)return;
+  try{const a=await api('tb_list',{});if(busy)return;
+    players=new Map(a.map(p=>[p.id,{id:p.id,name:p.name,pos:p.pos||'',year:p.year||'',notes:p.notes||'',team:p.team,added:p.added}]));
+    for(const id of[...sel])if(!players.has(id))sel.delete(id);
+    if(!live){live=true}status();
+    if(!document.querySelector('.tag.dragging')&&!document.querySelector('dialog[open]')&&document.activeElement.tagName!=='SELECT')render()}
+  catch(e){if(e&&e.bad){lock('That passcode didn’t work.');return}status('Can’t reach the board – retrying');}}
+function lock(msg){code='';live=false;try{localStorage.removeItem(LSC)}catch(e){}players=new Map();render();status('Locked');
+  $('gErr').textContent=msg||'';$('gCode').value='';if(!$('dGate').open)$('dGate').showModal();setTimeout(()=>$('gCode').focus(),50)}
+$('fGate').addEventListener('submit',async e=>{e.preventDefault();code=$('gCode').value.trim();$('gErr').textContent='Checking…';
+  try{await api('tb_list',{});try{localStorage.setItem(LSC,code)}catch(_){ }$('dGate').close();$('gErr').textContent='';refresh()}
+  catch(err){$('gErr').textContent=err&&err.bad?'That passcode didn’t work.':'Can’t reach the board – check your connection.';code=''}});
+$('dGate').addEventListener('cancel',e=>e.preventDefault());
+$('mLock').onclick=()=>{$('dMore').close();lock('')};
+render();
+try{code=localStorage.getItem(LSC)||''}catch(e){}
+if(code)refresh();else lock('');
+setInterval(()=>{if(document.visibilityState==='visible')refresh()},5000);
+document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh()});
+
+}
+</script>
+</body></html>
