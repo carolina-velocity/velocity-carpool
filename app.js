@@ -172,7 +172,7 @@ function familyForm(f = {}) {
   return `<form id="ff">
   <label for="fn">Family name</label><input type="text" id="fn" maxlength="40" required placeholder="e.g. Rivera family" value="${esc(f.family_name)}">
   <div class="row2"><div><label for="tw">Town</label><select id="tw" required><option value="">Choose…</option>${TOWNS.map(t => `<option ${t === f.town ? 'selected' : ''}>${t}</option>`).join('')}</select></div>
-  <div><label for="zp">ZIP code</label><input type="text" id="zp" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" placeholder="27539" value="${esc(f.zip)}"></div></div>
+  <div><label for="zp">ZIP code (required)</label><input type="text" id="zp" inputmode="numeric" pattern="[0-9]{5}" maxlength="5" required placeholder="27539" value="${esc(f.zip)}"></div></div>
   <label for="sa">Home address</label><p class="hint">Only shared with families you ride with. Everyone else just sees about how many miles away you are.</p><input type="text" id="sa" maxlength="80" autocomplete="street-address" placeholder="Street address" value="${esc(f.street)}">
   <label for="ci">City</label><input type="text" id="ci" maxlength="40" autocomplete="address-level2" placeholder="e.g. Apex" value="${esc(f.city)}">
   <label id="ml">Usually, we…</label><div class="seg" role="group" aria-labelledby="ml" id="mode">
@@ -594,7 +594,7 @@ function renderProfile() {
    ${ck('remind_driver', 'When I’m driving: who to pick up, where and their phone numbers')}
    ${ck('remind_rider', 'When someone is driving my player')}
    ${ck('remind_unfilled', 'When my ride request still has no driver')}
-   <label for="nwhen">Send reminders</label><select id="nwhen"><option value="evening" ${n.when === 'evening' ? 'selected' : ''}>The evening before (about 7 PM)</option><option value="morning" ${n.when === 'morning' ? 'selected' : ''}>The morning of (about 7 AM)</option><option value="both" ${n.when === 'both' ? 'selected' : ''}>Both</option></select>
+   <label for="nwhen">Send reminders</label><select id="nwhen"><option value="evening" ${n.when === 'evening' ? 'selected' : ''}>The evening before (about 8 PM)</option><option value="morning" ${n.when === 'morning' ? 'selected' : ''}>The morning of (about 10 AM)</option><option value="both" ${n.when === 'both' ? 'selected' : ''}>Both</option></select>
    ${ck('email_needed', 'Also email me when a teammate still needs a ride (sent with the reminders)')}
    <h3 style="margin-top:18px">Alerts in the app</h3>
    ${ck('app_requests', 'Teammates asking for a ride or offering seats')}
