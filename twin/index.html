@@ -1,0 +1,85 @@
+<!DOCTYPE html>
+<html lang="en"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>My AI Twin</title>
+<meta name="robots" content="noindex">
+<meta name="theme-color" content="#10223f">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#f3f1ef,#12151b);--card:light-dark(#fff,#1c2029);--ink:light-dark(#171a21,#eceef3);--mute:light-dark(#5d6372,#9ba1b0);--line:light-dark(#dcd8d4,#2e323d);--navy:#10223f;--bur:#7a1f35;--sky:#3aa0ff;--ok:#1f9d61}
+*{box-sizing:border-box;min-width:0}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,-apple-system,"Segoe UI",sans-serif;padding-bottom:env(safe-area-inset-bottom)}
+header{background:var(--navy);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 18px 14px;border-bottom:4px solid var(--bur);display:flex;align-items:center;justify-content:space-between;gap:10px}
+header h1{margin:0;font-size:22px}header button{background:transparent;border:1px solid #3b5384;color:#cfe0ff;min-height:36px;padding:4px 10px;font-size:14px}
+main{max-width:560px;margin:0 auto;padding:16px}
+section{background:var(--card);border:1px solid var(--line);border-radius:14px;padding:18px;margin-bottom:14px}
+h2{margin:0 0 6px;font-size:20px}p{margin:0 0 10px;color:var(--mute)}
+label{display:block;font-weight:600;margin:10px 0 6px}
+input[type=text],input[type=password],input[type=url],textarea{width:100%;font:inherit;font-size:16px;padding:12px;border:1px solid var(--line);border-radius:10px;background:var(--bg);color:var(--ink)}
+textarea{min-height:84px;resize:vertical}
+button{font:inherit;font-weight:600;border-radius:10px;border:1px solid var(--line);background:var(--card);color:var(--ink);min-height:48px;padding:10px 16px;cursor:pointer}
+button:focus-visible,input:focus-visible,textarea:focus-visible{outline:3px solid var(--sky);outline-offset:2px}
+.pri{background:var(--bur);border-color:var(--bur);color:#fff;width:100%;font-size:18px}
+.opt{display:flex;gap:10px;align-items:flex-start;border:1px solid var(--line);border-radius:10px;padding:12px;margin-top:8px;font-weight:400}
+.opt input{margin-top:5px;width:20px;height:20px;flex:none}.opt b{display:block}.opt span{color:var(--mute);font-size:14px}
+.err{color:#d2486a;min-height:1.4em;margin-top:8px}
+.pill{display:inline-block;padding:4px 12px;border-radius:999px;background:var(--line);font-size:14px;font-weight:600}
+.pill.ok{background:#d6f3e4;color:#0d5a36}.pill.talk{background:#ffe3a6;color:#6a4400}
+@media (prefers-color-scheme:dark){.pill.ok{background:#0f3d28;color:#a6efc9}.pill.talk{background:#4a3500;color:#ffe3a6}}
+.row{display:flex;gap:8px;flex-wrap:wrap}.row>*{flex:1 1 140px}
+#bListen{width:100%;min-height:96px;font-size:22px;background:var(--navy);color:#fff;border-color:var(--navy);border-radius:16px}
+#bListen.hot{background:var(--ok);border-color:var(--ok)}
+#log{list-style:none;margin:0;padding:0;max-height:300px;overflow:auto}
+#log li{display:grid;grid-template-columns:56px 1fr;gap:6px;padding:6px 0;border-top:1px solid var(--line);font-size:15px}
+#log b{font-size:13px;color:var(--mute)}#log li.said b{color:var(--ok)}#log li.err b{color:#d2486a}
+.warn{background:#fff4d6;color:#6a4400;border-radius:10px;padding:10px;font-size:14px}
+.toast{position:fixed;left:50%;bottom:calc(16px + env(safe-area-inset-bottom));transform:translateX(-50%);background:var(--navy);color:#fff;padding:10px 16px;border-radius:10px;opacity:0;transition:opacity .2s;max-width:92vw;pointer-events:none}
+.toast.on{opacity:1}
+@media (prefers-reduced-motion:reduce){*{transition:none!important}}
+</style></head><body>
+<header><h1>My AI Twin</h1><button id="bLock" type="button">Lock</button></header>
+<main>
+  <div id="vLock" hidden><section>
+    <h2>Passcode</h2><p>Enter your twin passcode to control your twin from this device.</p>
+    <form id="fLock"><input id="lkCode" type="password" autocomplete="current-password" aria-label="Passcode" required>
+    <div class="err" id="lkErr"></div><button class="pri" type="submit">Unlock</button></form>
+  </section></div>
+
+  <div id="vSend" hidden>
+    <p class="warn" id="setupWarn" hidden></p>
+    <section>
+      <h2>Send your twin to a meeting</h2>
+      <p>It joins as “Kupono Low (AI twin)” with your face and voice, introduces itself as your AI twin, and answers for you.</p>
+      <form id="fSend">
+        <label for="url">Meeting link (Zoom, Google Meet or Teams)</label>
+        <input id="url" type="url" inputmode="url" placeholder="https://zoom.us/j/…" required>
+        <label>How should it answer?</label>
+        <label class="opt"><input type="radio" name="mode" value="ptt" checked><div><b>When I tap (recommended)</b><span>It stays quiet until you tap “Listen”, hears the question, then answers when you tap “Answer now”.</span></div></label>
+        <label class="opt"><input type="radio" name="mode" value="auto"><div><b>Hands-free</b><span>It answers anything it hears. Best for 1-on-1 calls or practice.</span></div></label>
+        <div style="height:14px"></div>
+        <button class="pri" id="bSend" type="submit">Send my twin</button>
+      </form>
+    </section>
+  </div>
+
+  <div id="vLive" hidden>
+    <section>
+      <div class="row" style="align-items:center"><span class="pill" id="call">Joining the call…</span><span class="pill" id="face">Starting your face…</span></div>
+      <p style="margin-top:10px" id="modeTxt"></p>
+      <div id="pttBox">
+        <button id="bListen" type="button">Listen to the question</button>
+        <button id="bCancel" type="button" hidden style="width:100%;margin-top:8px">Cancel – don't answer</button>
+      </div>
+    </section>
+    <section>
+      <h2>Type for your twin</h2>
+      <form id="fAsk"><textarea id="askTxt" aria-label="Text for your twin" placeholder="A question for it to answer, or exact words for it to say"></textarea>
+      <div class="row" style="margin-top:8px"><button type="submit" id="bAsk">Answer this</button><button type="submit" id="bSay">Say exactly this</button></div></form>
+      <div class="row" style="margin-top:8px"><button type="button" id="bStop">Stop talking</button></div>
+    </section>
+    <section><h2>What it heard and said</h2><ul id="log"></ul></section>
+    <button type="button" id="bLeave" style="width:100%;color:#d2486a">Remove twin from call</button>
+  </div>
+</main>
+<div class="toast" id="toast" role="status"></div>
+<script src="control.js"></script>
+</body></html>
