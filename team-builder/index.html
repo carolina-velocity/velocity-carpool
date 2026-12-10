@@ -46,6 +46,7 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
   <input type="search" id="q" placeholder="Search players, positions, notes" aria-label="Search players">
   <button id="bUndo" disabled>Undo</button>
   <span class="sel" id="sel"></span>
+  <span class="vci" id="vci"></span>
 </div>
 
 <style>
@@ -74,6 +75,9 @@ button:focus-visible,select:focus-visible,input:focus-visible,textarea:focus-vis
 .tag{background:var(--tag);border:1px solid var(--line);border-left:5px solid #9aa1b0;border-radius:8px;padding:8px 8px 8px 10px;display:grid;grid-template-columns:minmax(0,1fr) auto;gap:2px 8px;cursor:grab;user-select:none;touch-action:manipulation}
 .tag.p-GK{border-left-color:#e0a100}.tag.p-DEF{border-left-color:#1f5aa6}.tag.p-MID{border-left-color:#2a9d6a}.tag.p-FWD{border-left-color:#c8324f}
 .tag.on{outline:3px solid var(--sky);outline-offset:-1px;background:color-mix(in srgb,var(--sky) 12%,var(--tag))}
+.tag.vc{background:color-mix(in srgb,#f2c230 26%,var(--tag));box-shadow:inset 0 0 0 2px #d4a017}
+.vcb{display:inline-block;font-size:12px;font-weight:700;padding:0 7px;border-radius:20px;background:#d4a017;color:#2a1d00;margin-right:6px;vertical-align:1px;white-space:nowrap}
+.vci{font-size:14px;color:var(--mute)}.vci .vcb{margin:0 4px 0 0}
 .tag.dim{opacity:.28}.tag.dragging{opacity:.45}
 .nm{font-weight:600;overflow-wrap:break-word}.meta{font-size:13px;color:var(--mute);grid-column:1/-1}
 .ta{grid-row:1;grid-column:2;display:flex;gap:2px;align-items:start}
@@ -136,6 +140,7 @@ const TEAMS=[{id:'pool',name:'Player pool',sub:'Not placed yet'},{id:'mls',name:
 const TID=new Set(TEAMS.map(t=>t.id));
 const $=s=>document.getElementById(s);
 const esc=v=>String(v??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+let verbal=[],verbalOk=null,verbalAt=null;
 let players=new Map(),live=false,readOnly=false,q='',sel=new Set(),undo=[],dragIds=null,code='',busy=0,lastErr=0;
 const SB='https://djfhkbmxiqcprsmwmbxk.supabase.co',KEY='eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImRqZmhrYm14aXFjcHJzbXdtYnhrIiwicm9sZSI6ImFub24iLCJpYXQiOjE3OTU4MzE0NzksImV4cCI6MjExMTQwNzQ3OX0.MLXSFSEQv5Fkhb57EKpxl6sEw1GSbwbA6WTkV6RcQlo';
 const LSC='velocity-teambuilder-code';
@@ -171,12 +176,13 @@ function render(){
     return`<section class="col c-${t.id}" data-team="${t.id}"><div class="ch"><h2>${esc(t.name)}<span>${a.length}</span></h2><p>${esc(t.sub)}</p>${a.length?`<div class="mix">${Object.entries(mix).map(([k,v])=>`<span>${k} ${v}</span>`).join('')}</div>`:''}</div><div class="list">${body}</div>${nSel?`<button class="here" data-here="${t.id}">Move ${nSel} here</button>`:''}</section>`}).join('');
   $('sel').innerHTML=sel.size?`<b>${sel.size} selected</b> – drag them, or tap “Move here” on a team. <button data-act="clearsel" style="min-height:36px;padding:4px 10px">Clear</button>`:(players.size?'Tip: tap players to select several, then move them together.':'');
   $('bUndo').disabled=!undo.length;
+  if(typeof vInfo==='function'&&verbalAt)vInfo();
 }
 function tag(p,ql){
-  const g=grp(p.pos),txt=[p.name,p.pos,p.year,p.notes].join(' ').toLowerCase();
-  const meta=[p.pos,p.year,p.notes].filter(Boolean).map(esc).join(' · ');
+  const vc=isVerbal(p.name),g=grp(p.pos),txt=[p.name,p.pos,p.year,p.notes,vc?'verbal commit':''].join(' ').toLowerCase();
+  const meta=(vc?'<span class="vcb">Verbal commit</span>':'')+[p.pos,p.year,p.notes].filter(Boolean).map(esc).join(' · ');
   const opts=TEAMS.map(t=>`<option value="${t.id}"${(p.team||'pool')===t.id?' selected':''}>${t.id==='pool'?'Pool':esc(t.name)}</option>`).join('');
-  return`<div class="tag p-${g||'x'}${sel.has(p.id)?' on':''}${ql&&!txt.includes(ql)?' dim':''}" draggable="true" tabindex="0" data-id="${esc(p.id)}" aria-pressed="${sel.has(p.id)}"><span class="nm">${esc(p.name)}</span><span class="ta"><select aria-label="Move ${esc(p.name)} to" data-mv="${esc(p.id)}">${opts}</select><button class="x" data-rm="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">×</button></span>${meta?`<span class="meta">${meta}</span>`:''}</div>`}
+  return`<div class="tag p-${g||'x'}${vc?' vc':''}${sel.has(p.id)?' on':''}${ql&&!txt.includes(ql)?' dim':''}" draggable="true" tabindex="0" data-id="${esc(p.id)}" aria-pressed="${sel.has(p.id)}"><span class="nm">${esc(p.name)}</span><span class="ta"><select aria-label="Move ${esc(p.name)} to" data-mv="${esc(p.id)}">${opts}</select><button class="x" data-rm="${esc(p.id)}" aria-label="Remove ${esc(p.name)}">×</button></span>${meta?`<span class="meta">${meta}</span>`:''}</div>`}
 
 function move(ids,team,rec=true){
   if(readOnly){toast('You can view this board but not change it.');sel.clear();render();return}
@@ -285,6 +291,25 @@ $('cfNo').onclick=()=>$('dConf').close();$('cfYes').onclick=()=>{$('dConf').clos
 
 const SAMPLE=[['Mateo Alvarez','GK',2012],['Owen Fisher','CB',2012],['Lucas Bennett','RB',2012],['Elijah Moore','CB',2013],['Caleb Wright','LB',2012],['Noah Kim','CDM',2012],['Isaiah Grant','CM',2013],['Gavin Torres','CAM',2012],['Henry Walsh','RW',2012],['Marcus Reid','ST',2012],['Ty Nakamura','LW',2013],['Jalen Brooks','GK',2013]].map(([name,pos,year])=>({name,pos,year:String(year),notes:'sample'}));
 
+
+/* ---------- verbal commits (from the Supplemental Evals Google Sheet, U14 only) ---------- */
+const VSHEET='https://docs.google.com/spreadsheets/d/1YMnt0sm89OHDsTqX0CeH4UA1W97jV16PvgUOoe7si8E/gviz/tq?tqx=out:csv&headers=1&sheet=Sheet1';
+const toks=s=>String(s||'').toLowerCase().normalize('NFD').replace(/[̀-ͯ]/g,'').replace(/[^a-z\s,'-]/g,' ').split(/[\s,]+/).filter(Boolean);
+function isVerbal(name){if(!verbal.length)return false;const b=new Set(toks(name));return verbal.some(v=>b.has(v.f)&&b.has(v.l))}
+async function loadVerbal(){
+  try{const r=await fetch(VSHEET+'&t='+Date.now());if(!r.ok)throw 0;const rows=parseDelim(await r.text());
+    const h=(rows[0]||[]).map(x=>String(x).toLowerCase().trim());
+    const iV=h.findIndex(x=>/verbal/.test(x)),iN=h.findIndex(x=>/player name/.test(x)),iA=h.findIndex(x=>/age group/.test(x)),iP=h.findIndex(x=>/player pool/.test(x));
+    if(iV<0||iN<0)throw 0;
+    verbal=rows.slice(1).filter(r=>/^true$/i.test(String(r[iV]||'').trim())&&[iA,iP].some(i=>i>=0&&/^u-?14$/i.test(String(r[i]||'').trim())))
+      .map(r=>{const n=String(r[iN]||'');const[last,first]=n.includes(',')?n.split(','):[n.split(' ').slice(1).join(' '),n.split(' ')[0]];return{f:toks(first)[0],l:toks(last)[0],name:n.trim()}}).filter(v=>v.f&&v.l);
+    verbalOk=true;verbalAt=new Date()}
+  catch(e){verbalOk=false}
+  vInfo();if(!document.querySelector('.tag.dragging')&&!document.querySelector('dialog[open]'))render()}
+function vInfo(){const el=$('vci');if(verbalOk===null){el.textContent='';return}
+  if(!verbalOk){el.textContent='Couldn’t read the Supplemental Evals sheet – make sure it’s shared “anyone with the link can view”.';return}
+  const on=[...players.values()].filter(p=>isVerbal(p.name)).length;
+  el.innerHTML=`<span class="vcb">Verbal commit</span>${verbal.length} U14 player${verbal.length===1?'':'s'} checked in Supplemental Evals${verbal.length?` · ${on} on this board`:''} · updated ${verbalAt.toLocaleTimeString('en-US',{hour:'numeric',minute:'2-digit'})}`}
 /* ---------- start ---------- */
 async function refresh(){if(!code||busy)return;
   try{const a=await api('tb_list',{});if(busy)return;
@@ -304,6 +329,7 @@ render();
 try{code=localStorage.getItem(LSC)||''}catch(e){}
 if(code)refresh();else lock('');
 setInterval(()=>{if(document.visibilityState==='visible')refresh()},5000);
+loadVerbal();setInterval(()=>{if(document.visibilityState==='visible')loadVerbal()},60000);
 document.addEventListener('visibilitychange',()=>{if(document.visibilityState==='visible')refresh()});
 
 }
